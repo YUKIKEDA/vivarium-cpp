@@ -450,13 +450,17 @@ ActiveScript::start(std::uint64_t script_id, const ScriptOptions& options,
     envp.push_back(nullptr);
 
     pid_t pid = -1;
-#ifdef VIVARIUM_HAS_SPAWN_CHDIR
+#if defined(VIVARIUM_HAS_SPAWN_CHDIR_STD) || defined(VIVARIUM_HAS_SPAWN_CHDIR_NP)
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
     posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
     if (!work_dir.empty()) {
+#ifdef VIVARIUM_HAS_SPAWN_CHDIR_STD
+        posix_spawn_file_actions_addchdir(&fa, work_dir.c_str());
+#else
         posix_spawn_file_actions_addchdir_np(&fa, work_dir.c_str());
+#endif
     }
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);

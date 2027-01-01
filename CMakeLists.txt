@@ -37,7 +37,8 @@ check_cxx_source_compiles(
 )
 if(NOT WIN32)
     set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
-    check_symbol_exists(posix_spawn_file_actions_addchdir_np "spawn.h" VIVARIUM_HAS_SPAWN_CHDIR)
+    check_symbol_exists(posix_spawn_file_actions_addchdir "spawn.h" VIVARIUM_HAS_SPAWN_CHDIR_STD)
+    check_symbol_exists(posix_spawn_file_actions_addchdir_np "spawn.h" VIVARIUM_HAS_SPAWN_CHDIR_NP)
     unset(CMAKE_REQUIRED_DEFINITIONS)
 endif()
 
@@ -116,8 +117,10 @@ target_compile_definitions(vivarium
     PUBLIC
         $<$<BOOL:${BUILD_SHARED_LIBS}>:VIVARIUM_SHARED_BUILD>
 )
-if(VIVARIUM_HAS_SPAWN_CHDIR)
-    target_compile_definitions(vivarium PRIVATE VIVARIUM_HAS_SPAWN_CHDIR)
+if(VIVARIUM_HAS_SPAWN_CHDIR_STD)
+    target_compile_definitions(vivarium PRIVATE VIVARIUM_HAS_SPAWN_CHDIR_STD)
+elseif(VIVARIUM_HAS_SPAWN_CHDIR_NP)
+    target_compile_definitions(vivarium PRIVATE VIVARIUM_HAS_SPAWN_CHDIR_NP)
 endif()
 if(BUILD_SHARED_LIBS AND NOT MSVC)
     set_target_properties(vivarium PROPERTIES

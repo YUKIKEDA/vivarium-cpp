@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -635,13 +636,24 @@ std::expected<void, Error> extract_archive_safe(const std::string& archive_path,
         return std::unexpected(
             Error(ErrorCode::ValidationError, "アーカイブが見つかりません: " + archive_path));
     }
-    const std::string tar_exe = find_executable_in_path(
+    std::string tar_exe;
 #ifdef _WIN32
-        "tar.exe"
+    // Windows の PATH に Git/MSYS の GNU tar が先にあると .zip を読めないため System32 (bsdtar)
+    // を優先する。
+    wchar_t sys_dir[MAX_PATH] = {};
+    const UINT sys_len = GetSystemDirectoryW(sys_dir, MAX_PATH);
+    if (sys_len > 0 && sys_len < MAX_PATH) {
+        const fs::path bsdtar = fs::path(sys_dir) / L"tar.exe";
+        if (fs::exists(bsdtar)) {
+            tar_exe = path_to_utf8(bsdtar);
+        }
+    }
+    if (tar_exe.empty()) {
+        tar_exe = find_executable_in_path("tar.exe");
+    }
 #else
-        "tar"
+    tar_exe = find_executable_in_path("tar");
 #endif
-    );
     if (tar_exe.empty()) {
         return std::unexpected(
             Error(ErrorCode::InternalError, "展開用 tar バイナリが見つかりません。"));
