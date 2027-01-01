@@ -24,7 +24,7 @@ myst_heading_anchors = 3
 breathe_projects = {"vivarium": "_doxygen/xml"}
 breathe_default_project = "vivarium"
 breathe_default_members = ("members", "undoc-members")
-cpp_id_attributes = ["VIVARIUM_API"]
+cpp_id_attributes = ["VIVARIUM_API", "VIVARIUM_EXCEPTION_API"]
 
 templates_path = []
 exclude_patterns = ["_build", "_doxygen", "Thumbs.db", ".DS_Store"]

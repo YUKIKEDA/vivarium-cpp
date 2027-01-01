@@ -10,6 +10,10 @@
  *
  * 静的ライブラリ構築時（既定）は何も展開しません。
  */
+/**
+ * @def VIVARIUM_EXCEPTION_API
+ * @brief POSIX 共有ライブラリ（`-fvisibility=hidden`）で例外クラスの typeinfo を公開します。
+ */
 #if defined(VIVARIUM_SHARED_BUILD)
 #if defined(_WIN32)
 #if defined(VIVARIUM_EXPORTS)
@@ -17,11 +21,15 @@
 #else
 #define VIVARIUM_API __declspec(dllimport)
 #endif
+#define VIVARIUM_EXCEPTION_API
 #elif defined(__GNUC__) || defined(__clang__)
 #define VIVARIUM_API __attribute__((visibility("default")))
+#define VIVARIUM_EXCEPTION_API __attribute__((visibility("default")))
 #else
 #define VIVARIUM_API
+#define VIVARIUM_EXCEPTION_API
 #endif
 #else
 #define VIVARIUM_API
+#define VIVARIUM_EXCEPTION_API
 #endif

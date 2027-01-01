@@ -257,7 +257,7 @@ class RequestContext {
  * @brief バッチ／対話型トランザクションをホストの Undo/Redo
  * や状態スナップショットと連動させるインターフェースです。
  */
-class TransactionHandler {
+class VIVARIUM_EXCEPTION_API TransactionHandler {
   public:
     virtual ~TransactionHandler() = default;
 

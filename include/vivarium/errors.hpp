@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
+
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -62,7 +64,7 @@ struct Error {
 /**
  * @brief vivarium-cpp ランタイム全体の基底例外クラスです。
  */
-class VivariumException : public std::runtime_error {
+class VIVARIUM_EXCEPTION_API VivariumException : public std::runtime_error {
   public:
     /**
      * @brief メッセージを指定して例外を構築します。
@@ -74,7 +76,7 @@ class VivariumException : public std::runtime_error {
 /**
  * @brief JSON-RPC 2.0 ワイヤエラーを表す例外クラスです。
  */
-class RpcException : public VivariumException {
+class VIVARIUM_EXCEPTION_API RpcException : public VivariumException {
   public:
     /**
      * @brief エラーコード・メッセージ・任意の JSON 詳細を指定して例外を構築します。
@@ -117,7 +119,7 @@ class RpcException : public VivariumException {
  * @brief 型付きドメインエラー詳細を運ぶ例外テンプレートです。
  * @tparam TError シリアライズ可能なドメインエラー型。
  */
-template <typename TError> class DomainException : public VivariumException {
+template <typename TError> class VIVARIUM_EXCEPTION_API DomainException : public VivariumException {
   public:
     /**
      * @brief 詳細オブジェクトとメッセージを指定して例外を構築します。
