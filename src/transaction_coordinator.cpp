@@ -501,8 +501,9 @@ void TransactionCoordinator::watchdog_loop() {
                 });
                 continue;
             }
-            if (std::chrono::steady_clock::now() < deadline_) {
-                timer_cv_.wait_until(lock, deadline_);
+            const auto target_deadline = deadline_;
+            if (std::chrono::steady_clock::now() < target_deadline) {
+                timer_cv_.wait_until(lock, target_deadline);
                 continue;
             }
             target_tx = timer_tx_id_;

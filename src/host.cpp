@@ -405,8 +405,11 @@ struct Host::Impl {
                         continue;
                     }
                     const auto next_it = timers.begin();
-                    if (Clock::now() < next_it->first) {
-                        cv.wait_until(lock, next_it->first);
+                    // ロック解放中に cancel()
+                    // でノードが削除されるため、時刻を値コピーしてから待機する。
+                    const Clock::time_point next_when = next_it->first;
+                    if (Clock::now() < next_when) {
+                        cv.wait_until(lock, next_when);
                         continue;
                     }
                     fire = std::move(next_it->second.cb);

@@ -209,11 +209,11 @@ std::string write_session_file(const std::string& base_dir, const std::string& a
     const std::string dir = resolve_discovery_dir(base_dir, app_folder);
     const std::string file_name = sanitize_segment(instance_id) + ".json";
 #ifdef _WIN32
-    const std::string final_path = dir + "\\" + file_name;
+    std::string final_path = dir + "\\" + file_name;
     const std::string tmp_path = final_path + ".tmp-" + random_hex(4);
     const std::uint64_t pid = GetCurrentProcessId();
 #else
-    const std::string final_path = dir + "/" + file_name;
+    std::string final_path = dir + "/" + file_name;
     const std::string tmp_path = final_path + ".tmp-" + random_hex(4);
     const std::uint64_t pid = static_cast<std::uint64_t>(::getpid());
 #endif

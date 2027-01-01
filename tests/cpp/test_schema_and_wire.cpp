@@ -321,7 +321,9 @@ TEST(SchemaAndWireTest, EnsurePythonBundleFlattensStandaloneAndPatchesWindowsPth
 #endif
     ASSERT_EQ(std::system(cmd.c_str()), 0);
 
+#ifdef _WIN32
     // 1) Windows embeddable .zip 展開 + ._pth パッチ + sitecustomize.py 生成検証
+    //    （Linux の GNU tar は .zip 非対応のため Windows のみ実行する。）
     const fs::path win_out = root / "win_bundle";
     vivarium::PythonBundleOptions win_opts;
     win_opts.output_directory = win_out.string();
@@ -337,8 +339,7 @@ TEST(SchemaAndWireTest, EnsurePythonBundleFlattensStandaloneAndPatchesWindowsPth
                               std::istreambuf_iterator<char>());
     EXPECT_NE(pth_txt.find("\nimport site"), std::string::npos);
     EXPECT_TRUE(fs::exists(win_out / "sitecustomize.py"));
-
-#ifndef _WIN32
+#else
     // 2) POSIX standalone .tar.gz のトップ階層 python/ フラット化 + resolve_python 検証
     const fs::path posix_out = root / "posix_app" / "python";
     vivarium::PythonBundleOptions posix_opts;
