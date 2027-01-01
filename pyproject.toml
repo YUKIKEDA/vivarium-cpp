@@ -1,0 +1,33 @@
+[project]
+name = "vivarium-cpp-tools"
+version = "0.1.0"
+description = "vivarium-cpp embedded Python guest runtime and developer tooling"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "D"]
+ignore = [
+    "D105",
+    "D107",
+    "D203",
+    "D213",
+    "D400",
+    "D415",
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    "SIM105",
+    "SIM117",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
