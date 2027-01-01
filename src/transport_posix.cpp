@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <mutex>
 #include <poll.h>
 #include <sys/socket.h>
@@ -215,7 +216,16 @@ std::string ensure_private_subtree(const std::string& base_dir,
         cur.pop_back();
     }
     if (::mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST) {
-        throw VivariumException("ルートディレクトリの作成に失敗しました: " + cur);
+        if (errno == ENOENT) {
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(cur), ec);
+            struct stat base_st{};
+            if (ec || ::stat(cur.c_str(), &base_st) != 0 || !S_ISDIR(base_st.st_mode)) {
+                throw VivariumException("ルートディレクトリの作成に失敗しました: " + cur);
+            }
+        } else {
+            throw VivariumException("ルートディレクトリの作成に失敗しました: " + cur);
+        }
     }
     for (const auto& seg : subdirs) {
         if (seg.empty() || seg == "." || seg == ".." || seg.find('/') != std::string::npos) {

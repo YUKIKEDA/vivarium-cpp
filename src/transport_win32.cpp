@@ -10,6 +10,7 @@
 #include "vivarium/errors.hpp"
 
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 #include <windows.h>
@@ -18,6 +19,19 @@
 namespace vivarium::internal {
 
 namespace {
+
+std::wstring utf8_to_wide(std::string_view s) {
+    if (s.empty()) {
+        return {};
+    }
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
 
 bool build_current_user_security_descriptor(SECURITY_ATTRIBUTES& out_sa,
                                             PSECURITY_DESCRIPTOR& out_sd, std::string& out_sddl) {
@@ -232,7 +246,7 @@ class WinPipeListener final : public IpcListener {
 
   private:
     HANDLE create_instance(bool first) {
-        const std::wstring wpath(endpoint_.begin(), endpoint_.end());
+        const std::wstring wpath = utf8_to_wide(endpoint_);
         DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if (first) {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -264,7 +278,7 @@ class WinPipeListener final : public IpcListener {
 } // namespace
 
 void reject_symlink(const std::string& path) {
-    const std::wstring wpath(path.begin(), path.end());
+    const std::wstring wpath = utf8_to_wide(path);
     const DWORD attrs = GetFileAttributesW(wpath.c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         throw VivariumException("シンボリックリンク / ジャンクションは拒否されました: " + path);
@@ -274,15 +288,32 @@ void reject_symlink(const std::string& path) {
 std::string ensure_private_subtree(const std::string& base_dir,
                                    const std::vector<std::string>& subdirs) {
     std::string cur = base_dir;
+    while (cur.size() > 2 && (cur.back() == '\\' || cur.back() == '/')) {
+        cur.pop_back();
+    }
+    const std::filesystem::path base_path(
+        std::u8string_view(reinterpret_cast<const char8_t*>(cur.data()), cur.size()));
+    std::error_code ec;
+    std::filesystem::create_directories(base_path, ec);
+    if (ec || !std::filesystem::is_directory(base_path, ec)) {
+        throw VivariumException("ベースディレクトリの作成に失敗しました: " + cur);
+    }
+    reject_symlink(cur);
     for (const auto& seg : subdirs) {
         if (seg.empty() || seg == "." || seg == ".." || seg.find('/') != std::string::npos ||
             seg.find('\\') != std::string::npos) {
             throw VivariumException("不正なサブディレクトリ名です: '" + seg + "'");
         }
         cur += "\\" + seg;
-        const std::wstring wcur(cur.begin(), cur.end());
-        CreateDirectoryW(wcur.c_str(), nullptr);
+        const std::wstring wcur = utf8_to_wide(cur);
+        if (!CreateDirectoryW(wcur.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            throw VivariumException("管理ディレクトリの作成に失敗しました: " + cur);
+        }
         reject_symlink(cur);
+        const DWORD attrs = GetFileAttributesW(wcur.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            throw VivariumException("管理ディレクトリが不正です: " + cur);
+        }
     }
     return cur;
 }

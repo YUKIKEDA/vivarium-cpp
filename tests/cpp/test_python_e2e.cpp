@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,6 +29,8 @@ struct NoteErr {
     std::string reason;
 };
 
+enum class E2EMode { FastPath, SafeMode };
+
 } // namespace e2e
 
 VIVARIUM_REGISTER_STRUCT(e2e::Note, "Note", "E2E ノート。",
@@ -34,6 +38,9 @@ VIVARIUM_REGISTER_STRUCT(e2e::Note, "Note", "E2E ノート。",
                          VIVARIUM_FIELD(e2e::Note, text, "text", "本文。"));
 VIVARIUM_REGISTER_STRUCT(e2e::NoteErr, "NoteErr", "E2E エラー。",
                          VIVARIUM_FIELD(e2e::NoteErr, reason, "reason", "理由。"));
+VIVARIUM_REGISTER_ENUM(e2e::E2EMode, "E2EMode", "E2E モード。",
+                       {e2e::E2EMode::FastPath, "FastPath", "fast", "高速。"},
+                       {e2e::E2EMode::SafeMode, "SafeMode", "safe", "安全。"});
 
 namespace {
 
@@ -212,4 +219,63 @@ sys.stdout.flush()
     EXPECT_EQ(f_res.exit_code, 0);
     EXPECT_EQ(f_res.standard_output, std::string(64, 'A'));
     EXPECT_EQ(f_res.standard_output.find("AFTER_TAIL"), std::string::npos);
+}
+
+TEST(PythonE2ETest, SessionDiscoveryWithoutEnvVarsAndNonPrimitiveDefaultsEndToEnd) {
+    vivarium::Contract contract("e2e_disc");
+    contract.query(
+        "cfg.echo",
+        [](e2e::E2EMode mode, const std::vector<std::string>& tags,
+           const std::map<std::string, int>& counts, const e2e::Note& note) {
+            return note.text + ":" + (mode == e2e::E2EMode::FastPath ? "fast" : "safe") + ":" +
+                   std::to_string(tags.size()) + ":" + std::to_string(counts.size());
+        },
+        vivarium::Arg<e2e::E2EMode>("mode", e2e::E2EMode::FastPath, "モード。"),
+        vivarium::Arg<std::vector<std::string>>("tags", std::vector<std::string>{"a", "b"},
+                                                "タグ。"),
+        vivarium::Arg<std::map<std::string, int>>("counts", std::map<std::string, int>{{"k", 1}},
+                                                  "辞書。"),
+        vivarium::Arg<e2e::Note>("note", e2e::Note{1, "hi"}, "ノート。"));
+
+    const auto sdk_dir = std::filesystem::temp_directory_path() / "viv_cpp_e2e_sdk_disc";
+    const auto disc_dir = std::filesystem::temp_directory_path() / "viv_cpp_e2e_disc_root";
+    std::filesystem::remove_all(sdk_dir);
+    std::filesystem::remove_all(disc_dir);
+    contract.export_python_sdk(sdk_dir.string());
+
+    vivarium::HostOptions opts;
+    opts.window_title = "DiscoveryE2E";
+    opts.enable_session_discovery = true;
+    opts.session_discovery_base_dir = disc_dir.string();
+    vivarium::Host host(contract, opts);
+    host.start();
+
+    const auto script = write_temp_script("test_discovery_defaults.py", R"(
+import os, sys
+import e2e_disc
+
+# ホストが run_script() で自動注入する接続環境変数を消去し、ディスカバリ経路のみを検証する。
+os.environ.pop("E2E_DISC_PIPE", None)
+os.environ.pop("E2E_DISC_TOKEN", None)
+sessions = e2e_disc.discover_sessions(session_base_dir=sys.argv[1])
+assert len(sessions) == 1, sessions
+assert sessions[0]["windowTitle"] == "DiscoveryE2E", sessions[0]
+with e2e_disc.connect(session_base_dir=sys.argv[1]) as app:
+    assert app.cfg.echo() == "hi:fast:2:1"
+    assert app.cfg.echo(mode=e2e_disc.E2EMode.SAFE_MODE, tags=["x"]) == "hi:safe:1:1"
+print("DISCOVERY_AND_DEFAULTS_OK")
+)");
+
+    vivarium::ScriptOptions s_opts;
+    s_opts.script_path = script.string();
+    s_opts.sdk_directory = sdk_dir.string();
+    s_opts.args = {disc_dir.string()};
+    s_opts.timeout = std::chrono::seconds(20);
+    const auto res = host.run_script(s_opts);
+    host.stop();
+    std::filesystem::remove_all(sdk_dir);
+    std::filesystem::remove_all(disc_dir);
+
+    EXPECT_EQ(res.exit_code, 0) << res.standard_output << "\n" << res.standard_error;
+    EXPECT_NE(res.standard_output.find("DISCOVERY_AND_DEFAULTS_OK"), std::string::npos);
 }

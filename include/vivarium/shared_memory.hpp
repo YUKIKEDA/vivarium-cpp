@@ -482,6 +482,12 @@ class SharedMemoryManager {
     void release_session_leases(std::uint64_t session_id);
 
     /**
+     * @brief アクティブセッションを登録し、切断後の永続 ID 保持を不要にします。
+     * @param session_id 接続されたセッション ID（0 は無視）。
+     */
+    void register_session(std::uint64_t session_id);
+
+    /**
      * @brief 現在の登録リース数を返します（テスト・診断用）。
      * @return 登録済みリース件数。
      */
@@ -544,8 +550,14 @@ class SharedMemoryManager {
     std::unordered_map<std::uint64_t, std::size_t> session_lease_counts_;
     /// @brief セッションごとの現在確保バイト数。
     std::unordered_map<std::uint64_t, std::int64_t> session_bytes_;
-    /// @brief 切断済みセッション集合（Phase 3 遅延確保破棄用）。
-    std::unordered_set<std::uint64_t> closed_sessions_;
+    /// @brief `register_session()` による生存セッション集合追跡を有効にするかどうか。
+    bool track_live_sessions_ = false;
+    /// @brief 生存中のセッション集合（O(active sessions)）。
+    std::unordered_set<std::uint64_t> live_sessions_;
+    /// @brief Phase 2 ロック外確保中のセッション別カウンタ（完了時に削除）。
+    std::unordered_map<std::uint64_t, std::size_t> inflight_allocs_;
+    /// @brief 確保中に切断要求を受けたセッション集合（確保完了時に削除）。
+    std::unordered_set<std::uint64_t> closing_inflight_sessions_;
     /// @brief 全体合計バイト数。
     std::int64_t total_bytes_ = 0;
     /// @brief 破棄済みフラグ。

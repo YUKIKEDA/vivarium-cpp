@@ -57,6 +57,12 @@ class ActiveScript {
      */
     ScriptResult wait();
 
+    /**
+     * @brief 監視スレッドが終了し結果確定済みかどうかを返します。
+     * @return 完了済みなら `true`。
+     */
+    [[nodiscard]] bool is_done() const noexcept { return done_.load(std::memory_order_acquire); }
+
   private:
     ActiveScript(std::uint64_t script_id, const ScriptOptions& options);
     void append_captured(std::string_view chunk, bool is_stderr);

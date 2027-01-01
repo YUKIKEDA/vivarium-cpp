@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <limits>
 #include <set>
@@ -64,37 +67,51 @@ TEST(SchemaAndWireTest, NonFiniteFloatsRejectedInJsonAndDefaults) {
 
 TEST(SchemaAndWireTest, WireCodecKeyOrderIndependentIdRescueAndMethodValidation) {
     vivarium::internal::ParsedSessionFrame parsed;
+    vivarium::ErrorCode err_code = vivarium::ErrorCode::InvalidRequest;
     nlohmann::json err_id;
     std::string err_msg;
 
     // 正常フレーム
     EXPECT_TRUE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"2.0","id":42,"txId":7,"method":"a.b","params":{"k":1}})", parsed, err_id,
-        err_msg));
+        R"({"jsonrpc":"2.0","id":42,"txId":7,"method":"a.b","params":{"k":1}})", parsed, err_code,
+        err_id, err_msg));
     EXPECT_EQ(parsed.method, "a.b");
     ASSERT_TRUE(parsed.tx_id.has_value());
     EXPECT_EQ(*parsed.tx_id, 7u);
 
-    // txId 不正が id より先でも id: 42 を救出する。
+    // 不正 JSON は -32700 ParseError を返しつつルート直下 id を救出する。
     EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"2.0","txId":-1,"id":42,"method":"note.list"})", parsed, err_id, err_msg));
+        R"({"jsonrpc":"2.0","id":"parse-1","method":"a.b","params":{"x":NaN}})", parsed, err_code,
+        err_id, err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::ParseError);
+    EXPECT_EQ(err_id, "parse-1");
+
+    // txId 不正が id より先でも id: 42 を救出し -32600 InvalidRequest を返す。
+    EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
+        R"({"jsonrpc":"2.0","txId":-1,"id":42,"method":"note.list"})", parsed, err_code, err_id,
+        err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::InvalidRequest);
     EXPECT_EQ(err_id, 42);
 
     // 非文字列・空・欠落 method と不正 jsonrpc を -32600 相当で拒否しつつ id を返す。
     EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"2.0","method":12345,"id":99})", parsed, err_id, err_msg));
+        R"({"jsonrpc":"2.0","method":12345,"id":99})", parsed, err_code, err_id, err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::InvalidRequest);
     EXPECT_EQ(err_id, 99);
 
     EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"2.0","id":100,"method":true})", parsed, err_id, err_msg));
+        R"({"jsonrpc":"2.0","id":100,"method":true})", parsed, err_code, err_id, err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::InvalidRequest);
     EXPECT_EQ(err_id, 100);
 
     EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"2.0","id":7,"params":{}})", parsed, err_id, err_msg));
+        R"({"jsonrpc":"2.0","id":7,"params":{}})", parsed, err_code, err_id, err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::InvalidRequest);
     EXPECT_EQ(err_id, 7);
 
     EXPECT_FALSE(vivarium::internal::try_parse_session_frame(
-        R"({"jsonrpc":"1.0","id":8,"method":"a.b"})", parsed, err_id, err_msg));
+        R"({"jsonrpc":"1.0","id":8,"method":"a.b"})", parsed, err_code, err_id, err_msg));
+    EXPECT_EQ(err_code, vivarium::ErrorCode::InvalidRequest);
     EXPECT_EQ(err_id, 8);
 
     // 不正 JSON（NaN 等）でもルート直下 id のみを救出する。
@@ -137,4 +154,61 @@ TEST(SchemaAndWireTest, SanitizeSegmentNeutralizesTraversalAndManifestHas16Entri
     EXPECT_EQ(vivarium::internal::sanitize_segment(".."), "__");
     EXPECT_EQ(vivarium::internal::sanitize_segment("my/app.1"), "my_app.1");
     EXPECT_EQ(vivarium::python_bundle_manifest().size(), 16u);
+}
+
+TEST(SchemaAndWireTest, ExtractArchiveSafeRejectsSiblingPrefixSymlinkAndCorruptTarGz) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "viv_cpp_archive_sec";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    const fs::path outside_dir = root / "dest_outside";
+    fs::create_directories(outside_dir);
+    {
+        std::ofstream secret(outside_dir / "secret.txt", std::ios::binary | std::ios::trunc);
+        secret << "top-secret";
+    }
+
+    const fs::path symlink_tar = root / "sibling_escape.tar.gz";
+    const fs::path corrupt_tar = root / "corrupt.tar.gz";
+    const fs::path gen_script = root / "make_archives.py";
+    {
+        std::ofstream ofs(gen_script, std::ios::binary | std::ios::trunc);
+        ofs << "import io, sys, tarfile\n"
+               "sym_path, bad_path = sys.argv[1], sys.argv[2]\n"
+               "with tarfile.open(sym_path, 'w:gz') as tf:\n"
+               "    ti = tarfile.TarInfo('escape.txt')\n"
+               "    ti.type = tarfile.SYMTYPE\n"
+               "    ti.linkname = '../dest_outside/secret.txt'\n"
+               "    tf.addfile(ti)\n"
+               "with tarfile.open(bad_path, 'w:gz') as tf:\n"
+               "    data = b'X' * 65536\n"
+               "    ti = tarfile.TarInfo('payload.bin')\n"
+               "    ti.size = len(data)\n"
+               "    tf.addfile(ti, io.BytesIO(data))\n"
+               "raw = open(bad_path, 'rb').read()\n"
+               "open(bad_path, 'wb').write(raw[:max(16, len(raw) // 2)])\n";
+    }
+    const std::string py_exe = VIVARIUM_PYTHON_EXE;
+    const std::string inner = "\"" + py_exe + "\" \"" + gen_script.string() + "\" \"" +
+                              symlink_tar.string() + "\" \"" + corrupt_tar.string() + "\"";
+#ifdef _WIN32
+    const std::string cmd = "\"" + inner + "\"";
+#else
+    const std::string cmd = inner;
+#endif
+    ASSERT_EQ(std::system(cmd.c_str()), 0);
+
+    // 1) dest と前方一致する dest_outside への symlink 脱出を拒否する。
+    const fs::path dest = root / "dest";
+    const auto sym_res = vivarium::extract_archive_safe(symlink_tar.string(), dest.string());
+    EXPECT_FALSE(sym_res.has_value());
+
+    // 2) ヘッダのみ読めて後半が破損している .tar.gz で tar -xf 終了コードを検証する。
+    const fs::path bad_dest = root / "bad_dest";
+    const auto bad_res = vivarium::extract_archive_safe(corrupt_tar.string(), bad_dest.string());
+    EXPECT_FALSE(bad_res.has_value());
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }

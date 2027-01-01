@@ -27,6 +27,21 @@ namespace vivarium {
 
 namespace {
 
+#ifdef _WIN32
+std::wstring utf8_to_wide(std::string_view s) {
+    if (s.empty()) {
+        return {};
+    }
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+#endif
+
 std::string resolve_posix_shm_dir(const std::string& override_dir, const std::string& instance_id) {
 #ifdef _WIN32
     (void)override_dir;
@@ -391,9 +406,10 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
             throw RpcException(ErrorCode::SharedMemoryError,
                                "共有メモリマネージャーは破棄済みです。");
         }
-        if (owner_session_id != 0 && closed_sessions_.contains(owner_session_id)) {
+        if (owner_session_id != 0 && track_live_sessions_ &&
+            !live_sessions_.contains(owner_session_id)) {
             throw RpcException(ErrorCode::SharedMemoryError,
-                               "切断済みセッションの共有メモリ確保です。");
+                               "未登録または切断済みセッションの共有メモリ確保です。");
         }
         const std::size_t cur_count = session_lease_counts_[owner_session_id];
         if (owner_session_id != 0 && max_leases_per_session_ > 0 &&
@@ -414,6 +430,9 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
         session_lease_counts_[owner_session_id] = cur_count + 1;
         session_bytes_[owner_session_id] = cur_bytes + byte_length;
         total_bytes_ += byte_length;
+        if (owner_session_id != 0) {
+            ++inflight_allocs_[owner_session_id];
+        }
         lease_id = "lease-" + std::to_string(++next_lease_seq_) + "-" + internal::random_hex(4);
     }
 
@@ -433,7 +452,7 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
         } else {
 #ifdef _WIN32
             const std::string name = "Local\\vivarium-" + internal::random_hex(12);
-            const std::wstring wname(name.begin(), name.end());
+            const std::wstring wname = utf8_to_wide(name);
             const auto high = static_cast<DWORD>(static_cast<std::uint64_t>(byte_length) >> 32u);
             const auto low =
                 static_cast<DWORD>(static_cast<std::uint64_t>(byte_length) & 0xffffffffu);
@@ -483,6 +502,16 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
         }
     } catch (...) {
         std::lock_guard lock(mutex_);
+        if (owner_session_id != 0) {
+            if (auto iit = inflight_allocs_.find(owner_session_id); iit != inflight_allocs_.end()) {
+                if (iit->second <= 1) {
+                    inflight_allocs_.erase(iit);
+                    closing_inflight_sessions_.erase(owner_session_id);
+                } else {
+                    --iit->second;
+                }
+            }
+        }
         decrement_quota_locked(owner_session_id, byte_length);
         throw;
     }
@@ -491,7 +520,24 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
     bool rejected = false;
     {
         std::lock_guard lock(mutex_);
-        if (disposed_ || (owner_session_id != 0 && closed_sessions_.contains(owner_session_id))) {
+        bool session_dead = false;
+        if (owner_session_id != 0) {
+            if (track_live_sessions_ && !live_sessions_.contains(owner_session_id)) {
+                session_dead = true;
+            }
+            if (closing_inflight_sessions_.contains(owner_session_id)) {
+                session_dead = true;
+            }
+            if (auto iit = inflight_allocs_.find(owner_session_id); iit != inflight_allocs_.end()) {
+                if (iit->second <= 1) {
+                    inflight_allocs_.erase(iit);
+                    closing_inflight_sessions_.erase(owner_session_id);
+                } else {
+                    --iit->second;
+                }
+            }
+        }
+        if (disposed_ || session_dead) {
             decrement_quota_locked(owner_session_id, byte_length);
             rejected = true;
         } else {
@@ -659,6 +705,15 @@ bool SharedMemoryManager::release_lease(const std::string& lease_id,
     return true;
 }
 
+void SharedMemoryManager::register_session(std::uint64_t session_id) {
+    if (session_id == 0) {
+        return;
+    }
+    std::lock_guard lock(mutex_);
+    track_live_sessions_ = true;
+    live_sessions_.insert(session_id);
+}
+
 void SharedMemoryManager::release_session_leases(std::uint64_t session_id) {
     if (session_id == 0) {
         return;
@@ -666,7 +721,13 @@ void SharedMemoryManager::release_session_leases(std::uint64_t session_id) {
     std::vector<std::shared_ptr<LeaseEntry>> to_release;
     {
         std::lock_guard lock(mutex_);
-        closed_sessions_.insert(session_id);
+        if (track_live_sessions_) {
+            live_sessions_.erase(session_id);
+        }
+        // Phase 2 進行中の確保のみ切断マークを付け、完了時に自動掃除されるようにする。
+        if (inflight_allocs_.contains(session_id)) {
+            closing_inflight_sessions_.insert(session_id);
+        }
         for (auto it = leases_.begin(); it != leases_.end();) {
             if (it->second->owner_session_id == session_id) {
                 it->second->base_released = true;

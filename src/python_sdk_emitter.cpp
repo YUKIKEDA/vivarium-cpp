@@ -205,33 +205,175 @@ bool ir_shadows_class_ident(const SchemaIr& ir, std::string_view ident) {
     return false;
 }
 
-std::string json_to_py_literal(const nlohmann::json& j, const TypeRef& type) {
+bool is_mutable_default(const TypeRef& type, const nlohmann::json& j) {
     if (j.is_null()) {
+        return false;
+    }
+    switch (type.kind) {
+    case TypeKind::List:
+    case TypeKind::Map:
+    case TypeKind::Struct:
+    case TypeKind::Union:
+    case TypeKind::BlobRef:
+    case TypeKind::TensorRef:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::string raw_json_to_py(const nlohmann::json& j) {
+    if (j.is_null())
         return "None";
-    }
-    if (type.kind == TypeKind::Enum && j.is_string()) {
-        return to_pascal_case(type.named_id) + "." + to_upper_snake(j.get<std::string>());
-    }
-    if (type.kind == TypeKind::Bytes && j.is_string()) {
-        return "base64.b64decode(" + esc_py_str(j.get<std::string>()) + ", validate=True)";
-    }
     if (j.is_boolean())
         return j.get<bool>() ? "True" : "False";
     if (j.is_string())
         return esc_py_str(j.get<std::string>());
     if (j.is_number_integer() || j.is_number_unsigned() || j.is_number_float())
         return j.dump();
+    if (j.is_array()) {
+        std::string s = "[";
+        for (std::size_t i = 0; i < j.size(); ++i) {
+            if (i > 0)
+                s += ", ";
+            s += raw_json_to_py(j[i]);
+        }
+        s += "]";
+        return s;
+    }
+    if (j.is_object()) {
+        std::string s = "{";
+        bool first = true;
+        for (const auto& [k, v] : j.items()) {
+            if (!first)
+                s += ", ";
+            first = false;
+            s += esc_py_str(k) + ": " + raw_json_to_py(v);
+        }
+        s += "}";
+        return s;
+    }
     return "None";
 }
 
 struct EmitterCtx {
+    const SchemaIr* ir = nullptr;
     std::string builtins_prefix = "builtins";
     std::string field_fn = "field";
     bool used_builtins = false;
     bool needs_base64 = false;
+    bool needs_field = false;
+    bool needs_unset_sentinel = false;
     std::map<std::string, std::string> enc_names;
     std::map<std::string, std::string> dec_names;
     std::vector<std::string> helper_defs;
+
+    std::string json_to_py_literal(const nlohmann::json& j, const TypeRef& type) {
+        if (j.is_null()) {
+            return "None";
+        }
+        if (type.kind == TypeKind::Enum && j.is_string()) {
+            const std::string wire = j.get<std::string>();
+            if (ir != nullptr) {
+                for (const auto& en : ir->enums) {
+                    if (en.id != type.named_id)
+                        continue;
+                    for (const auto& m : en.members) {
+                        if (m.wire_name == wire) {
+                            return to_pascal_case(en.id) + "." + to_upper_snake(m.name);
+                        }
+                    }
+                }
+            }
+            throw VivariumException("Enum 既定値のワイヤ値に対応するメンバーが見つかりません: " +
+                                    type.named_id + " = " + wire);
+        }
+        if (type.kind == TypeKind::Bytes && j.is_string()) {
+            needs_base64 = true;
+            return "base64.b64decode(" + esc_py_str(j.get<std::string>()) + ", validate=True)";
+        }
+        if (type.kind == TypeKind::BlobRef && j.is_object()) {
+            return "BlobRef.from_wire(" + raw_json_to_py(j) + ")";
+        }
+        if (type.kind == TypeKind::TensorRef && j.is_object()) {
+            return "TensorRef.from_wire(" + raw_json_to_py(j) + ")";
+        }
+        if (type.kind == TypeKind::List && j.is_array() && !type.element.empty()) {
+            std::string s = "[";
+            for (std::size_t i = 0; i < j.size(); ++i) {
+                if (i > 0)
+                    s += ", ";
+                s += json_to_py_literal(j[i], type.element.front());
+            }
+            s += "]";
+            return s;
+        }
+        if (type.kind == TypeKind::Map && j.is_object() && !type.value.empty()) {
+            std::string s = "{";
+            bool first = true;
+            for (const auto& [k, v] : j.items()) {
+                if (!first)
+                    s += ", ";
+                first = false;
+                s += esc_py_str(k) + ": " + json_to_py_literal(v, type.value.front());
+            }
+            s += "}";
+            return s;
+        }
+        if (type.kind == TypeKind::Struct && j.is_object() && ir != nullptr) {
+            for (const auto& st : ir->structs) {
+                if (st.id != type.named_id)
+                    continue;
+                std::string s = to_pascal_case(st.id) + "(";
+                bool first = true;
+                for (const auto& f : st.fields) {
+                    const auto it = j.find(f.wire_name);
+                    if (it == j.end())
+                        continue;
+                    if (!first)
+                        s += ", ";
+                    first = false;
+                    s +=
+                        esc_py_ident(to_snake_case(f.name)) + "=" + json_to_py_literal(*it, f.type);
+                }
+                s += ")";
+                return s;
+            }
+        }
+        if (type.kind == TypeKind::Union && j.is_object() && ir != nullptr) {
+            for (const auto& un : ir->unions) {
+                if (un.id != type.named_id)
+                    continue;
+                const auto dit = j.find(un.discriminator);
+                if (dit == j.end() || !dit->is_string())
+                    break;
+                const std::string tag = dit->get<std::string>();
+                for (const auto& v : un.variants) {
+                    if (v.tag != tag)
+                        continue;
+                    for (const auto& st : ir->structs) {
+                        if (st.id != v.struct_id)
+                            continue;
+                        std::string s = v.py_class_name + "(";
+                        bool first = true;
+                        for (const auto& f : st.fields) {
+                            const auto it = j.find(f.wire_name);
+                            if (it == j.end())
+                                continue;
+                            if (!first)
+                                s += ", ";
+                            first = false;
+                            s += esc_py_ident(to_snake_case(f.name)) + "=" +
+                                 json_to_py_literal(*it, f.type);
+                        }
+                        s += ")";
+                        return s;
+                    }
+                }
+            }
+        }
+        return raw_json_to_py(j);
+    }
 
     std::string qualify_builtin(const std::string& name,
                                 const std::unordered_set<std::string>* shadowed) {
@@ -529,9 +671,23 @@ void emit_dataclass(std::ostringstream& out, const std::string& class_name, cons
         for (const auto* f : optional) {
             const std::string py = esc_py_ident(to_snake_case(f->name));
             const std::string hint = ctx.type_hint(f->type, &shadowed);
-            const std::string def =
-                f->has_default ? json_to_py_literal(f->default_json, f->type) : "None";
-            append_wrapped_assign(out, "    ", py + ": " + hint, def);
+            if (f->has_default && is_mutable_default(f->type, f->default_json)) {
+                ctx.needs_field = true;
+                const std::string def = ctx.json_to_py_literal(f->default_json, f->type);
+                const std::string line = "    " + py + ": " + hint + " = " + ctx.field_fn +
+                                         "(default_factory=lambda: " + def + ")";
+                if (line.size() <= 100) {
+                    out << line << "\n";
+                } else {
+                    out << "    " << py << ": " << hint << " = " << ctx.field_fn << "(\n"
+                        << "        default_factory=lambda: " << def << "\n"
+                        << "    )\n";
+                }
+            } else {
+                const std::string def =
+                    f->has_default ? ctx.json_to_py_literal(f->default_json, f->type) : "None";
+                append_wrapped_assign(out, "    ", py + ": " + hint, def);
+            }
         }
     }
 
@@ -578,7 +734,7 @@ void emit_dataclass(std::ostringstream& out, const std::string& class_name, cons
             const std::string tmp = "_viv_r_" + py;
             const std::string loc = "_viv_v_" + py;
             const std::string def =
-                f.has_default ? json_to_py_literal(f.default_json, f.type) : "None";
+                f.has_default ? ctx.json_to_py_literal(f.default_json, f.type) : "None";
             if (f.has_default && def != "None") {
                 out << "        if " << k << " in _viv_raw:\n";
                 append_wrapped_assign(out, "            ", tmp, "_viv_raw[" + k + "]");
@@ -596,7 +752,7 @@ void emit_dataclass(std::ostringstream& out, const std::string& class_name, cons
             ctor_args.emplace_back(py, loc);
         } else if (f.has_default) {
             const std::string loc = "_viv_v_" + py;
-            const std::string def = json_to_py_literal(f.default_json, f.type);
+            const std::string def = ctx.json_to_py_literal(f.default_json, f.type);
             const std::string decoded = ctx.from_wire_non_null(f.type, "_viv_raw[" + k + "]");
             const std::string tern =
                 "        " + loc + " = " + decoded + " if " + k + " in _viv_raw else " + def;
@@ -648,10 +804,19 @@ void emit_method(std::ostringstream& out, const MethodSchema& m, bool is_async, 
                         ctx.type_hint(p->type, shadowed));
     }
     for (const auto* p : optional) {
-        const std::string def =
-            p->has_default ? json_to_py_literal(p->default_json, p->type) : "None";
-        parts.push_back(esc_py_param(to_snake_case(p->name)) + ": " +
-                        ctx.type_hint(p->type, shadowed) + " = " + def);
+        const std::string py_p = esc_py_param(to_snake_case(p->name));
+        if (p->has_default && is_mutable_default(p->type, p->default_json)) {
+            if (p->type.nullable) {
+                ctx.needs_unset_sentinel = true;
+                parts.push_back(py_p + ": " + ctx.type_hint(p->type, shadowed) + " = _VIV_UNSET");
+            } else {
+                parts.push_back(py_p + ": " + ctx.type_hint(p->type, shadowed) + " | None = None");
+            }
+        } else {
+            const std::string def =
+                p->has_default ? ctx.json_to_py_literal(p->default_json, p->type) : "None";
+            parts.push_back(py_p + ": " + ctx.type_hint(p->type, shadowed) + " = " + def);
+        }
     }
     parts.push_back("*");
     parts.push_back("timeout: " + ctx.qualify_builtin("float", shadowed) + " | None = None");
@@ -686,15 +851,26 @@ void emit_method(std::ostringstream& out, const MethodSchema& m, bool is_async, 
         const std::string py_p = esc_py_param(to_snake_case(p.name));
         const std::string key = esc_py_str(p.wire_name);
         const std::string expr = ctx.to_wire_non_null(p.type, py_p);
-        const std::string def = p.has_default ? json_to_py_literal(p.default_json, p.type) : "None";
-        if (p.type.nullable && p.has_default && def != "None") {
-            const std::string rhs = "None if " + py_p + " is None else " + expr;
-            append_wrapped_assign(out, "        ", "_viv_params[" + key + "]", rhs);
-        } else if (p.type.nullable) {
+        const bool is_mut_def = p.has_default && is_mutable_default(p.type, p.default_json);
+        if (is_mut_def && p.type.nullable) {
+            out << "        if " << py_p << " is not _VIV_UNSET:\n";
+            append_wrapped_assign(out, "            ", "_viv_params[" + key + "]",
+                                  "None if " + py_p + " is None else " + expr);
+        } else if (is_mut_def) {
             out << "        if " << py_p << " is not None:\n";
             append_wrapped_assign(out, "            ", "_viv_params[" + key + "]", expr);
         } else {
-            append_wrapped_assign(out, "        ", "_viv_params[" + key + "]", expr);
+            const std::string def =
+                p.has_default ? ctx.json_to_py_literal(p.default_json, p.type) : "None";
+            if (p.type.nullable && p.has_default && def != "None") {
+                const std::string rhs = "None if " + py_p + " is None else " + expr;
+                append_wrapped_assign(out, "        ", "_viv_params[" + key + "]", rhs);
+            } else if (p.type.nullable) {
+                out << "        if " << py_p << " is not None:\n";
+                append_wrapped_assign(out, "            ", "_viv_params[" + key + "]", expr);
+            } else {
+                append_wrapped_assign(out, "        ", "_viv_params[" + key + "]", expr);
+            }
         }
     }
 
@@ -881,6 +1057,7 @@ int sort_bucket(const std::string& name) {
 
 std::string emit_python_init_py(const SchemaIr& ir) {
     EmitterCtx ctx;
+    ctx.ir = &ir;
     ctx.needs_base64 = ir_uses(ir, TypeKind::Bytes);
     const bool needs_enum = !ir.enums.empty() || ir_uses(ir, TypeKind::Enum);
     const bool needs_dataclass = !ir.structs.empty() || !ir.unions.empty();
@@ -893,6 +1070,8 @@ std::string emit_python_init_py(const SchemaIr& ir) {
     }
     const bool builtins_shadowed = ir_shadows_class_ident(ir, "builtins");
     ctx.builtins_prefix = builtins_shadowed ? "_viv_builtins" : "builtins";
+    const bool field_shadowed = ir_shadows_class_ident(ir, "field");
+    ctx.field_fn = field_shadowed ? "_viv_field" : "field";
 
     std::vector<std::string> exports = {
         "APP_FOLDER",
@@ -1164,7 +1343,10 @@ std::string emit_python_init_py(const SchemaIr& ir) {
         head << (builtins_shadowed ? "import builtins as _viv_builtins\n" : "import builtins\n");
     }
     head << "import os\nfrom collections.abc import Callable\n";
-    if (needs_dataclass)
+    if (needs_dataclass && ctx.needs_field)
+        head << (field_shadowed ? "from dataclasses import dataclass, field as _viv_field\n"
+                                : "from dataclasses import dataclass, field\n");
+    else if (needs_dataclass)
         head << "from dataclasses import dataclass\n";
     if (needs_enum)
         head << "from enum import Enum, StrEnum\n";
@@ -1198,6 +1380,8 @@ std::string emit_python_init_py(const SchemaIr& ir) {
          << "PACKAGE_NAME = " << esc_py_str(ir.package_name) << "\n"
          << "ENV_PREFIX = " << esc_py_str(ir.env_prefix) << "\n"
          << "APP_FOLDER = " << esc_py_str(ir.app_folder) << "\n";
+    if (ctx.needs_unset_sentinel)
+        head << "_VIV_UNSET: Any = object()\n";
 
     std::ostringstream helpers_out;
     for (const auto& def : ctx.helper_defs) {

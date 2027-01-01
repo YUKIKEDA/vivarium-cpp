@@ -221,16 +221,24 @@ nlohmann::json try_extract_raw_json_id(std::string_view raw) {
 }
 
 bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_parsed,
-                             nlohmann::json& out_error_id, std::string& out_error_msg) {
+                             ErrorCode& out_error_code, nlohmann::json& out_error_id,
+                             std::string& out_error_msg) {
     out_parsed = {};
+    out_error_code = ErrorCode::InvalidRequest;
     out_error_id = nullptr;
     out_error_msg.clear();
 
     nlohmann::json doc = nlohmann::json::parse(frame.begin(), frame.end(), nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) {
+    if (doc.is_discarded()) {
+        out_error_code = ErrorCode::ParseError;
         out_error_id = try_extract_raw_json_id(frame);
-        out_error_msg = doc.is_discarded() ? "JSON 解析エラーが発生しました。"
-                                           : "JSON-RPC オブジェクトが必要です。";
+        out_error_msg = "JSON 解析エラーが発生しました。";
+        return false;
+    }
+    if (!doc.is_object()) {
+        out_error_code = ErrorCode::InvalidRequest;
+        out_error_id = try_extract_raw_json_id(frame);
+        out_error_msg = "JSON-RPC オブジェクトが必要です。";
         return false;
     }
 

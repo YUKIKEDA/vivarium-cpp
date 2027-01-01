@@ -60,12 +60,15 @@ bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_s
  * @brief 認証済み JSON-RPC 2.0 フレームをキー順序非依存で厳密検証・解析します。
  * @param frame UTF-8 JSON 本文。
  * @param out_parsed 成功時の解析結果。
+ * @param out_error_code 失敗時の JSON-RPC エラーコード（構文不正時は @ref ErrorCode::ParseError
+ * ）。
  * @param out_error_id 失敗時にエラー応答へ付与する救出済み `id`。
  * @param out_error_msg 失敗時のメッセージ。
  * @return 有効なフレームなら `true`。
  */
 bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_parsed,
-                             nlohmann::json& out_error_id, std::string& out_error_msg);
+                             ErrorCode& out_error_code, nlohmann::json& out_error_id,
+                             std::string& out_error_msg);
 
 /**
  * @brief 不正 JSON 文字列からルート直下の `"id"` トークンのみを救出します。

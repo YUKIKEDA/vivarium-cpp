@@ -181,8 +181,8 @@ class GuestRuntimeUnitTests(unittest.TestCase):
             elif method == "rpc.tx.rollback":
                 if isinstance(msg.get("txId"), int):
                     rollback_tx_ids.append(msg["txId"])
-                rollback_event.set()
                 peer.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"rolledBack": True}})
+                rollback_event.set()
             elif method == "echo.ping" and "id" in msg:
                 peer.send({"jsonrpc": "2.0", "id": msg["id"], "result": "pong"})
 
@@ -207,7 +207,7 @@ class GuestRuntimeUnitTests(unittest.TestCase):
                         await task
                     # キャンセル直後にホストから {"txId": 7} が遅れて到着するケースを再現する。
                     release_begin.set()
-                    return str(await conn.call_raw_async("echo.ping", {}))
+                    return str(await conn.invoke_query_async("echo.ping", {}))
 
                 result = asyncio.run(scenario())
                 self.assertEqual(result, "pong")

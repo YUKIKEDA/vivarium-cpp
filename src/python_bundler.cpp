@@ -141,7 +141,13 @@ std::string to_lower(std::string_view s) {
     return out;
 }
 
-std::string run_capture_stdout(const std::string& exe, const std::vector<std::string>& args) {
+struct ProcessOutput {
+    int exit_code = -1;
+    std::string stdout_text;
+};
+
+ProcessOutput run_process_capture(const std::string& exe, const std::vector<std::string>& args,
+                                  DWORD timeout_ms = 300000) {
 #ifdef _WIN32
     std::wstring cmd = quote_win_arg(exe);
     for (const auto& a : args) {
@@ -167,19 +173,24 @@ std::string run_capture_stdout(const std::string& exe, const std::vector<std::st
     }
     CloseHandle(w);
     std::string out;
-    char buf[1024];
+    char buf[4096];
     DWORD n = 0;
     while (ReadFile(r, buf, sizeof(buf), &n, nullptr) && n > 0) {
         out.append(buf, n);
     }
     CloseHandle(r);
-    WaitForSingleObject(pi.hProcess, 5000);
+    const DWORD wait_res = WaitForSingleObject(pi.hProcess, timeout_ms);
     DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
+    if (wait_res == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &code);
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return code == 0 ? out : std::string{};
+    return {static_cast<int>(code), std::move(out)};
 #else
+    (void)timeout_ms;
     int pfd[2]{-1, -1};
     if (::pipe(pfd) != 0)
         return {};
@@ -207,7 +218,7 @@ std::string run_capture_stdout(const std::string& exe, const std::vector<std::st
     }
     ::close(pfd[1]);
     std::string out;
-    char buf[1024];
+    char buf[4096];
     ssize_t n = 0;
     while ((n = ::read(pfd[0], buf, sizeof(buf))) > 0) {
         out.append(buf, static_cast<std::size_t>(n));
@@ -215,19 +226,38 @@ std::string run_capture_stdout(const std::string& exe, const std::vector<std::st
     ::close(pfd[0]);
     int status = 0;
     ::waitpid(pid, &status, 0);
-    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? out : std::string{};
+    const int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return {exit_code, std::move(out)};
 #endif
 }
 
+std::string run_capture_stdout(const std::string& exe, const std::vector<std::string>& args) {
+    auto res = run_process_capture(exe, args, 10000);
+    return res.exit_code == 0 ? std::move(res.stdout_text) : std::string{};
+}
+
+bool is_path_within_root(const std::filesystem::path& target, const std::filesystem::path& root) {
+    // 文字列前方一致では /tmp/dest と /tmp/dest_outside を誤認するため要素単位で比較する。
+    auto r_it = root.begin();
+    auto t_it = target.begin();
+    for (; r_it != root.end(); ++r_it, ++t_it) {
+        if (t_it == target.end() || *t_it != *r_it) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string probe_python_version(const std::string& candidate) {
-    if (!std::filesystem::exists(candidate)) {
+    const std::filesystem::path cand_fs = utf8_to_path(candidate);
+    if (!std::filesystem::exists(cand_fs)) {
         return {};
     }
     static std::mutex cache_mutex;
     static std::unordered_map<std::string, std::string> cache;
     std::error_code ec;
-    const auto fsize = std::filesystem::file_size(candidate, ec);
-    const auto mtime = std::filesystem::last_write_time(candidate, ec).time_since_epoch().count();
+    const auto fsize = std::filesystem::file_size(cand_fs, ec);
+    const auto mtime = std::filesystem::last_write_time(cand_fs, ec).time_since_epoch().count();
     const std::string key = candidate + "|" + std::to_string(fsize) + "|" +
                             std::to_string(static_cast<long long>(mtime));
     {
@@ -332,11 +362,12 @@ std::expected<void, Error> download_https_bounded(const std::string& url,
             Error(ErrorCode::InternalError,
                   "HTTPS ダウンロード用 curl が見つかりません。archive_path を指定してください。"));
     }
-    const std::string out =
-        run_capture_stdout(curl, {"-fsSL", "--proto", "=https", "--tlsv1.2", "--max-filesize",
-                                  std::to_string(max_bytes), "-o", out_path, url});
-    (void)out;
-    if (!std::filesystem::exists(utf8_to_path(out_path))) {
+    const auto dl_res =
+        run_process_capture(curl, {"-fsSL", "--proto", "=https", "--tlsv1.2", "--max-filesize",
+                                   std::to_string(max_bytes), "-o", out_path, url});
+    if (dl_res.exit_code != 0 || !std::filesystem::exists(utf8_to_path(out_path))) {
+        std::error_code rm_ec;
+        std::filesystem::remove(utf8_to_path(out_path), rm_ec);
         return std::unexpected(Error(ErrorCode::InternalError,
                                      "CPython アーカイブのダウンロードに失敗しました: " + url));
     }
@@ -601,12 +632,12 @@ std::expected<void, Error> extract_archive_safe(const std::string& archive_path,
     }
 
     // 展開前に全エントリ名を検査し、絶対パス・".." トラバーサルを拒否する。
-    const std::string listing = run_capture_stdout(tar_exe, {"-tf", archive_path});
-    if (listing.empty()) {
+    const auto listing_res = run_process_capture(tar_exe, {"-tf", archive_path}, 60000);
+    if (listing_res.exit_code != 0 || listing_res.stdout_text.empty()) {
         return std::unexpected(Error(ErrorCode::ValidationError,
                                      "アーカイブ内容の検証に失敗しました: " + archive_path));
     }
-    std::istringstream iss(listing);
+    std::istringstream iss(listing_res.stdout_text);
     std::string line;
     while (std::getline(iss, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
@@ -622,7 +653,15 @@ std::expected<void, Error> extract_archive_safe(const std::string& archive_path,
 
     fs::create_directories(dest_fs);
     const fs::path canon_dest = fs::weakly_canonical(dest_fs);
-    (void)run_capture_stdout(tar_exe, {"-xf", archive_path, "-C", destination_dir});
+    const auto extract_res =
+        run_process_capture(tar_exe, {"-xf", archive_path, "-C", destination_dir}, 300000);
+    if (extract_res.exit_code != 0) {
+        std::error_code rm_ec;
+        fs::remove_all(dest_fs, rm_ec);
+        return std::unexpected(
+            Error(ErrorCode::ValidationError,
+                  "アーカイブの展開に失敗しました（破損または非対応形式）: " + archive_path));
+    }
 
     // 展開後に symlink 脱出および合計展開サイズ上限を厳密検査する。
     std::uint64_t total_bytes = 0;
@@ -633,10 +672,16 @@ std::expected<void, Error> extract_archive_safe(const std::string& archive_path,
             continue;
         if (fs::is_symlink(status)) {
             const fs::path target = fs::read_symlink(entry.path(), ec);
+            if (ec || target.is_absolute()) {
+                fs::remove_all(dest_fs, ec);
+                return std::unexpected(Error(ErrorCode::ValidationError,
+                                             "展開先外を指すシンボリックリンクを拒否しました: " +
+                                                 path_to_utf8(entry.path().filename())));
+            }
+            const fs::path lexical = (entry.path().parent_path() / target).lexically_normal();
             const fs::path resolved = fs::weakly_canonical(entry.path().parent_path() / target, ec);
-            const std::string dest_str = path_to_utf8(canon_dest);
-            const std::string res_str = path_to_utf8(resolved);
-            if (!res_str.starts_with(dest_str)) {
+            if (ec || !is_path_within_root(lexical, dest_fs.lexically_normal()) ||
+                !is_path_within_root(resolved, canon_dest)) {
                 fs::remove_all(dest_fs, ec);
                 return std::unexpected(Error(ErrorCode::ValidationError,
                                              "展開先外を指すシンボリックリンクを拒否しました: " +

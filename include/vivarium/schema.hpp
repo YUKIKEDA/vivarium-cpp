@@ -617,6 +617,13 @@ template <Serializable T>
 struct SchemaTraits<std::unordered_map<std::string, T>>
     : StringMapSchemaTraits<std::unordered_map<std::string, T>, T> {};
 
+namespace detail {
+/// @cond INTERNAL
+template <typename U> constexpr bool is_field_optional_v = false;
+template <typename U> constexpr bool is_field_optional_v<std::optional<U>> = true;
+/// @endcond
+} // namespace detail
+
 /**
  * @brief 構造体フィールド記述ヘルパーです。
  * @tparam StructT 所有構造体。
@@ -680,7 +687,7 @@ template <typename StructT, Serializable MemberT> struct FieldDescriptor {
             if constexpr (std::is_default_constructible_v<MemberT>) {
                 // optional<T> はキー省略時に nullopt として扱う。
                 if (j.is_object() && nlohmann::json(nullptr).is_null()) {
-                    if (is_optional_v<MemberT>) {
+                    if (detail::is_field_optional_v<MemberT>) {
                         obj.*ptr = MemberT{};
                         return;
                     }
@@ -691,10 +698,6 @@ template <typename StructT, Serializable MemberT> struct FieldDescriptor {
         }
         obj.*ptr = from_json_value<MemberT>(*it, std::string(path) + "." + key);
     }
-
-  private:
-    template <typename U> static constexpr bool is_optional_v = false;
-    template <typename U> static constexpr bool is_optional_v<std::optional<U>> = true;
 };
 
 /**

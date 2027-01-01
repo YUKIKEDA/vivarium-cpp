@@ -68,16 +68,42 @@ std::string get_env_string(const char* name) {
 #endif
 }
 
-std::size_t utf8_safe_prefix_len(std::string_view s, std::size_t max_bytes) {
-    if (s.size() <= max_bytes) {
-        return s.size();
+void trim_incomplete_utf8_tail(std::string& s) {
+    if (s.empty()) {
+        return;
     }
-    std::size_t end = max_bytes;
-    // UTF-8 継続バイト（10xxxxxx）の途中で切らないよう文字先頭まで後退する。
-    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0u) == 0x80u) {
-        --end;
+    // 末尾から最大 3 バイト遡って先頭バイトを探し、不完全なマルチバイト列だけを取り除く。
+    std::size_t back = 0;
+    const std::size_t max_back = std::min<std::size_t>(s.size(), 4);
+    while (back < max_back) {
+        const std::size_t idx = s.size() - 1 - back;
+        const unsigned char b = static_cast<unsigned char>(s[idx]);
+        if ((b & 0xC0u) == 0x80u) {
+            ++back;
+            continue;
+        }
+        std::size_t expected_len = 1;
+        if ((b & 0x80u) == 0x00u) {
+            expected_len = 1;
+        } else if ((b & 0xE0u) == 0xC0u) {
+            expected_len = 2;
+        } else if ((b & 0xF0u) == 0xE0u) {
+            expected_len = 3;
+        } else if ((b & 0xF8u) == 0xF0u) {
+            expected_len = 4;
+        } else {
+            // 不正な単独先頭バイトは切り捨てる。
+            s.resize(idx);
+            return;
+        }
+        const std::size_t actual_len = s.size() - idx;
+        if (actual_len < expected_len) {
+            s.resize(idx);
+        }
+        return;
     }
-    return end;
+    // 4 バイト連続して継続バイト（10xxxxxx）なら末尾の不完全断片を除去する。
+    s.resize(s.size() - back);
 }
 
 #ifdef _WIN32
@@ -204,14 +230,12 @@ void ActiveScript::append_captured(std::string_view chunk, bool is_stderr) {
         return;
     }
     const std::size_t remaining = limit - buf.size();
-    if (chunk.size() <= remaining) {
+    if (chunk.size() < remaining) {
         buf.append(chunk);
     } else {
-        // UTF-8 境界を守り上限到達時点で即座に切り捨てをラッチする。
-        const std::size_t take = utf8_safe_prefix_len(chunk, remaining);
-        if (take > 0) {
-            buf.append(chunk.data(), take);
-        }
+        // chunk.size() == remaining の境界でも不完全 UTF-8 末尾を残さないようトリムしてラッチする。
+        buf.append(chunk.data(), remaining);
+        trim_incomplete_utf8_tail(buf);
         truncated = true;
     }
 }
@@ -257,8 +281,8 @@ ActiveScript::start(std::uint64_t script_id, const ScriptOptions& options,
 
     auto script = std::shared_ptr<ActiveScript>(new ActiveScript(script_id, options));
     std::map<std::string, std::optional<std::string>> env_overrides = options.environment;
-    env_overrides["PYTHONUTF8"] = "1";
-    env_overrides["PYTHONIOENCODING"] = "utf-8";
+    env_overrides["PYTHONUTF8"] = std::string("1");
+    env_overrides["PYTHONIOENCODING"] = std::string("utf-8");
     env_overrides[env_prefix + "_PIPE"] = endpoint;
     env_overrides[env_prefix + "_TOKEN"] = auth_token;
     if (!options.sdk_directory.empty()) {

@@ -21,6 +21,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <pwd.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
@@ -31,12 +32,17 @@ namespace vivarium::internal {
 
 namespace {
 
-#ifdef _WIN32
 std::string path_to_utf8(const std::filesystem::path& p) {
     const std::u8string u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
+std::filesystem::path utf8_to_path(std::string_view s) {
+    return std::filesystem::path(
+        std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+#ifdef _WIN32
 std::string get_env_string(const char* name) {
     const std::wstring wname(name, name + std::strlen(name));
     const DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
@@ -59,6 +65,23 @@ std::string get_env_string(const char* name) {
                         nullptr, nullptr);
     return out;
 }
+#else
+std::string posix_current_username() {
+    // Python getpass.getuser() と同じ環境変数優先順位で解決し、ディレクトリ規則を一致させる。
+    for (const char* var : {"LOGNAME", "USER", "LNAME", "USERNAME"}) {
+        if (const char* v = std::getenv(var); v != nullptr && *v != '\0') {
+            return sanitize_segment(v);
+        }
+    }
+    struct passwd pwd{};
+    struct passwd* result = nullptr;
+    std::vector<char> buf(4096);
+    if (::getpwuid_r(::getuid(), &pwd, buf.data(), buf.size(), &result) == 0 && result != nullptr &&
+        result->pw_name != nullptr && *result->pw_name != '\0') {
+        return sanitize_segment(result->pw_name);
+    }
+    return std::to_string(static_cast<unsigned long>(::geteuid()));
+}
 #endif
 
 std::string iso8601_utc_now() {
@@ -78,30 +101,30 @@ std::string iso8601_utc_now() {
 std::string resolve_discovery_dir(const std::string& base_dir, const std::string& app_folder) {
     const std::string safe_app = sanitize_segment(app_folder);
 #ifdef _WIN32
-    std::string root = base_dir;
-    if (root.empty()) {
-        const std::string local = get_env_string("LOCALAPPDATA");
-        if (!local.empty()) {
-            root = local + "\\Vivarium";
-        } else {
-            root = path_to_utf8(std::filesystem::temp_directory_path()) + "\\Vivarium";
-        }
+    if (!base_dir.empty()) {
+        return ensure_private_subtree(base_dir, {"sessions", safe_app});
     }
-    return ensure_private_subtree(root, {"sessions", safe_app});
+    std::string root = get_env_string("LOCALAPPDATA");
+    if (root.empty()) {
+        root = path_to_utf8(std::filesystem::temp_directory_path());
+    }
+    return ensure_private_subtree(root, {"Vivarium", "sessions", safe_app});
 #else
-    std::string root = base_dir;
-    if (root.empty()) {
-        if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg != nullptr && *xdg != '\0') {
-            root = xdg;
-        } else if (const char* tmp = std::getenv("TMPDIR"); tmp != nullptr && *tmp != '\0') {
-            root = tmp;
-        } else {
-            root = "/tmp";
+    const std::string safe_user = posix_current_username();
+    if (!base_dir.empty()) {
+        return ensure_private_subtree(base_dir, {"vivarium-" + safe_user, "sessions", safe_app});
+    }
+    if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg != nullptr && *xdg != '\0') {
+        return ensure_private_subtree(xdg, {"vivarium", "sessions", safe_app});
+    }
+    std::string root = "/tmp";
+    for (const char* var : {"TMPDIR", "TMP", "TEMP"}) {
+        if (const char* v = std::getenv(var); v != nullptr && *v != '\0') {
+            root = v;
+            break;
         }
     }
-    const std::string user_bucket =
-        "vivarium-" + std::to_string(static_cast<unsigned long>(::geteuid()));
-    return ensure_private_subtree(root, {user_bucket, "sessions", safe_app});
+    return ensure_private_subtree(root, {"vivarium-" + safe_user, "sessions", safe_app});
 #endif
 }
 
@@ -172,8 +195,8 @@ std::uint64_t current_process_start_time() noexcept {
     if (::sysctl(mib, 4, &kp, &size, nullptr, 0) != 0) {
         return 0;
     }
-    return static_cast<std::uint64_t>(kp.kp_proc.p_starttime.tv_sec) * 1000000ULL +
-           static_cast<std::uint64_t>(kp.kp_proc.p_starttime.tv_usec);
+    // Python 側 _process_start_time() が /bin/ps lstart から秒単位で比較するため秒で統一する。
+    return static_cast<std::uint64_t>(kp.kp_proc.p_starttime.tv_sec);
 #else
     return 0;
 #endif
@@ -209,10 +232,10 @@ std::string write_session_file(const std::string& base_dir, const std::string& a
 
 #ifdef _WIN32
     {
-        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(utf8_to_path(tmp_path), std::ios::binary | std::ios::trunc);
         ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
     }
-    std::filesystem::rename(tmp_path, final_path);
+    std::filesystem::rename(utf8_to_path(tmp_path), utf8_to_path(final_path));
 #else
     // POSIX では最初から 0600 で一時ファイルを作成し、トークン露出窓を排除する。
     const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -240,7 +263,7 @@ void delete_session_file(const std::string& path) noexcept {
         return;
     }
     std::error_code ec;
-    std::filesystem::remove(path, ec);
+    std::filesystem::remove(utf8_to_path(path), ec);
 }
 
 } // namespace vivarium::internal

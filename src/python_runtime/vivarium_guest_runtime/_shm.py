@@ -1,4 +1,4 @@
-"""VivariumSharp Python ゲスト SDK のゼロコピー共有メモリ・DLPack 実装。"""
+"""vivarium-cpp Python ゲスト SDK のゼロコピー共有メモリ・DLPack 実装。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""VivariumSharp Python ゲスト SDK の例外階層定義。"""
+"""vivarium-cpp Python ゲスト SDK の例外階層定義。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Any
 
 
 class VivariumError(Exception):
-    """VivariumSharp Python クライアント例外の基底クラス。"""
+    """vivarium-cpp Python クライアント例外の基底クラス。"""
 
 
 class VivariumRpcError(VivariumError):

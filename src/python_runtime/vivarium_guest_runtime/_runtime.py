@@ -1,4 +1,4 @@
-"""VivariumSharp Python ゲスト SDK 通信ランタイム（外部 PyPI 依存ゼロ）。"""
+"""vivarium-cpp Python ゲスト SDK 通信ランタイム（外部 PyPI 依存ゼロ）。"""
 
 from __future__ import annotations
 
@@ -848,7 +848,7 @@ class RpcConnection:
                 {
                     "protocolVersion": PROTOCOL_VERSION,
                     "token": token,
-                    "clientName": f"vivarium-sharp-python/{package_name}",
+                    "clientName": f"vivarium-cpp-python/{package_name}",
                     "clientPid": os.getpid(),
                 },
             )

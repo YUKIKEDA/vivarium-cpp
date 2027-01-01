@@ -38,39 +38,90 @@ namespace vivarium {
 
 void UiTaskQueue::invoke_sync(std::function<void()> fn) {
     auto promise = std::make_shared<std::promise<void>>();
+    auto settled = std::make_shared<std::atomic<bool>>(false);
     std::future<void> fut = promise->get_future();
-    post([fn = std::move(fn), promise]() {
+    auto run = [fn = std::move(fn), promise, settled]() {
+        if (settled->exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
         try {
             fn();
             promise->set_value();
         } catch (...) {
             promise->set_exception(std::current_exception());
         }
-    });
+    };
+    auto cancel = [promise, settled]() {
+        if (settled->exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        promise->set_exception(std::make_exception_ptr(
+            RpcException(ErrorCode::OperationCancelled, "UiTaskQueue が閉鎖されました。")));
+    };
+    if (!post_cancellable(std::move(run), std::move(cancel))) {
+        throw RpcException(ErrorCode::OperationCancelled, "UiTaskQueue は既に閉鎖されています。");
+    }
     fut.get();
 }
 
 void UiTaskQueue::post(std::function<void()> fn) {
+    (void)post_cancellable(std::move(fn), {});
+}
+
+bool UiTaskQueue::post_cancellable(std::function<void()> fn, std::function<void()> on_cancel) {
     std::lock_guard lock(mutex_);
-    queue_.push(std::move(fn));
+    if (closed_) {
+        return false;
+    }
+    queue_.push(QueueItem{std::move(fn), std::move(on_cancel)});
+    return true;
 }
 
 std::size_t UiTaskQueue::drain(std::size_t max_tasks) {
     std::size_t executed = 0;
     while (max_tasks == 0 || executed < max_tasks) {
-        std::function<void()> task;
+        QueueItem item;
         {
             std::lock_guard lock(mutex_);
             if (queue_.empty()) {
                 break;
             }
-            task = std::move(queue_.front());
+            item = std::move(queue_.front());
             queue_.pop();
         }
-        task();
+        if (item.run) {
+            item.run();
+        }
         ++executed;
     }
     return executed;
+}
+
+void UiTaskQueue::close() noexcept {
+    std::queue<QueueItem> pending;
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_) {
+            return;
+        }
+        closed_ = true;
+        pending.swap(queue_);
+    }
+    while (!pending.empty()) {
+        auto item = std::move(pending.front());
+        pending.pop();
+        if (item.cancel) {
+            try {
+                item.cancel();
+            } catch (...) {
+            }
+        }
+    }
+}
+
+bool UiTaskQueue::is_closed() const noexcept {
+    std::lock_guard lock(mutex_);
+    return closed_;
 }
 
 std::size_t UiTaskQueue::pending_count() const {
@@ -258,11 +309,14 @@ struct Host::Impl {
     std::thread accept_thread;
     std::mutex sessions_mutex;
     std::unordered_map<std::uint64_t, std::shared_ptr<ClientSession>> sessions;
-    std::vector<std::thread> session_threads;
+    std::vector<WorkerSlot> session_threads;
     std::mutex workers_mutex;
     std::vector<WorkerSlot> workers;
     std::mutex scripts_mutex;
     std::unordered_map<std::uint64_t, std::shared_ptr<internal::ActiveScript>> active_scripts;
+    std::mutex pending_ui_mutex;
+    std::uint64_t next_ui_wait_id = 1;
+    std::unordered_map<std::uint64_t, std::function<void()>> pending_ui_aborts;
 
     Impl(const Contract& contract, HostOptions opts, TransactionHandler* tx_handler)
         : schema(contract.schema()), options(std::move(opts)),
@@ -297,8 +351,8 @@ struct Host::Impl {
               },
               options.command_ui_queue != nullptr
                   ? internal::TransactionCoordinator::TxScheduler(
-                        [q = options.command_ui_queue](std::function<void()> fn) {
-                            q->invoke_sync(std::move(fn));
+                        [this, q = options.command_ui_queue](std::function<void()> fn) {
+                            invoke_on_ui(q, std::move(fn));
                         })
                   : internal::TransactionCoordinator::TxScheduler{}) {
         for (const auto& m : contract.methods()) {
@@ -323,6 +377,85 @@ struct Host::Impl {
         };
     }
 
+    void invoke_on_ui(UiTaskQueue* ui, std::function<void()> fn) {
+        if (stopping.load(std::memory_order_acquire)) {
+            throw RpcException(ErrorCode::OperationCancelled, "ホストは停止中です。");
+        }
+        auto promise = std::make_shared<std::promise<void>>();
+        auto settled = std::make_shared<std::atomic<bool>>(false);
+        std::future<void> fut = promise->get_future();
+        auto abort = [promise, settled]() {
+            if (settled->exchange(true, std::memory_order_acq_rel)) {
+                return;
+            }
+            promise->set_exception(std::make_exception_ptr(RpcException(
+                ErrorCode::OperationCancelled, "ホスト停止により UI 待機を中断しました。")));
+        };
+        auto run = [fn = std::move(fn), promise, settled]() {
+            if (settled->exchange(true, std::memory_order_acq_rel)) {
+                return;
+            }
+            try {
+                fn();
+                promise->set_value();
+            } catch (...) {
+                promise->set_exception(std::current_exception());
+            }
+        };
+        std::uint64_t wait_id = 0;
+        {
+            std::lock_guard lock(pending_ui_mutex);
+            if (stopping.load(std::memory_order_acquire)) {
+                throw RpcException(ErrorCode::OperationCancelled, "ホストは停止中です。");
+            }
+            wait_id = next_ui_wait_id++;
+            pending_ui_aborts.emplace(wait_id, abort);
+        }
+        if (!ui->post_cancellable(std::move(run), abort)) {
+            std::lock_guard lock(pending_ui_mutex);
+            pending_ui_aborts.erase(wait_id);
+            throw RpcException(ErrorCode::OperationCancelled,
+                               "UiTaskQueue は既に閉鎖されています。");
+        }
+        struct WaitGuard {
+            Host::Impl* self;
+            std::uint64_t id;
+            ~WaitGuard() {
+                std::lock_guard lock(self->pending_ui_mutex);
+                self->pending_ui_aborts.erase(id);
+            }
+        } guard{this, wait_id};
+        fut.get();
+    }
+
+    void abort_pending_ui_waits() noexcept {
+        std::vector<std::function<void()>> aborts;
+        {
+            std::lock_guard lock(pending_ui_mutex);
+            aborts.reserve(pending_ui_aborts.size());
+            for (auto& [_, fn] : pending_ui_aborts) {
+                aborts.push_back(std::move(fn));
+            }
+            pending_ui_aborts.clear();
+        }
+        for (const auto& fn : aborts) {
+            try {
+                fn();
+            } catch (...) {
+            }
+        }
+    }
+
+    void reap_finished_scripts_locked() {
+        for (auto it = active_scripts.begin(); it != active_scripts.end();) {
+            if (it->second->is_done()) {
+                it = active_scripts.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     nlohmann::json invoke_method(const MethodDescriptor& desc, std::uint64_t session_id,
                                  std::uint64_t req_id, const nlohmann::json& wire_id,
                                  std::uint64_t tx_id, const nlohmann::json& params,
@@ -342,7 +475,7 @@ struct Host::Impl {
                 return desc.invoke(ctx, params);
             }
             nlohmann::json result;
-            ui->invoke_sync([&]() { result = desc.invoke(ctx, params); });
+            invoke_on_ui(ui, [&]() { result = desc.invoke(ctx, params); });
             return result;
         } catch (...) {
             ctx.rollback_allocated_leases();
@@ -422,12 +555,12 @@ struct Host::Impl {
     void process_frame(const std::shared_ptr<ClientSession>& session,
                        const std::string& raw_frame) {
         internal::ParsedSessionFrame parsed;
+        ErrorCode err_code = ErrorCode::InvalidRequest;
         nlohmann::json err_id;
         std::string err_msg;
-        if (!internal::try_parse_session_frame(raw_frame, parsed, err_id, err_msg)) {
-            session->enqueue_response(
-                internal::build_error_response(err_id, ErrorCode::InvalidRequest, err_msg),
-                options.max_pending_responses_per_session);
+        if (!internal::try_parse_session_frame(raw_frame, parsed, err_code, err_id, err_msg)) {
+            session->enqueue_response(internal::build_error_response(err_id, err_code, err_msg),
+                                      options.max_pending_responses_per_session);
             return;
         }
 
@@ -485,6 +618,35 @@ struct Host::Impl {
 
         spawn_worker([this, session, parsed = std::move(parsed), wire_id, wire_key, req_id, bypass,
                       stop_src, ticket_ptr]() mutable {
+            struct ReqTimer {
+                std::mutex mu;
+                std::condition_variable cv;
+                bool done = false;
+                std::thread thread;
+                explicit ReqTimer(std::chrono::milliseconds timeout,
+                                  std::shared_ptr<std::stop_source> src) {
+                    if (timeout.count() <= 0) {
+                        return;
+                    }
+                    thread = std::thread([this, timeout, src = std::move(src)]() {
+                        std::unique_lock lock(mu);
+                        if (!cv.wait_for(lock, timeout, [this]() { return done; })) {
+                            src->request_stop();
+                        }
+                    });
+                }
+                ~ReqTimer() {
+                    if (!thread.joinable()) {
+                        return;
+                    }
+                    {
+                        std::lock_guard lock(mu);
+                        done = true;
+                    }
+                    cv.notify_all();
+                    thread.join();
+                }
+            } req_timer(options.request_timeout, stop_src);
             auto finish = [&]() {
                 std::lock_guard lock(session->inflight_mutex);
                 session->inflight_cancels.erase(wire_key);
@@ -608,17 +770,52 @@ struct Host::Impl {
             return session->conn->read_some(dst, max_b);
         };
 
-        // 最初のフレームは必須 rpc.handshake（定数時間トークン照合）。
-        if (!internal::read_lsp_frame(read_fn, buf, options.max_frame_bytes, body, err)) {
+        // 最初のフレームは必須 rpc.handshake（handshake_timeout 監視 + 定数時間トークン照合）。
+        bool hs_frame_ok = false;
+        {
+            std::mutex hs_mu;
+            std::condition_variable hs_cv;
+            bool hs_done = false;
+            std::thread hs_timer;
+            if (options.handshake_timeout.count() > 0) {
+                hs_timer = std::thread([&, timeout = options.handshake_timeout]() {
+                    std::unique_lock lock(hs_mu);
+                    if (!hs_cv.wait_for(lock, timeout,
+                                        [&]() { return hs_done || session->closed.load(); })) {
+                        session->close();
+                    }
+                });
+            }
+            hs_frame_ok =
+                internal::read_lsp_frame(read_fn, buf, options.max_frame_bytes, body, err);
+            if (hs_timer.joinable()) {
+                {
+                    std::lock_guard lock(hs_mu);
+                    hs_done = true;
+                }
+                hs_cv.notify_all();
+                hs_timer.join();
+            }
+        }
+        if (!hs_frame_ok) {
             session->close();
         } else {
             internal::ParsedSessionFrame hs;
+            ErrorCode err_code = ErrorCode::InvalidRequest;
             nlohmann::json err_id;
             std::string err_msg;
-            if (!internal::try_parse_session_frame(body, hs, err_id, err_msg) ||
-                hs.method != "rpc.handshake" || !hs.wire_id.has_value()) {
+            if (!internal::try_parse_session_frame(body, hs, err_code, err_id, err_msg)) {
+                const ErrorCode resp_code = (err_code == ErrorCode::ParseError)
+                                                ? ErrorCode::ParseError
+                                                : ErrorCode::Unauthorized;
                 session->enqueue_response(
-                    internal::build_error_response(err_id, ErrorCode::Unauthorized,
+                    internal::build_error_response(err_id, resp_code, err_msg),
+                    options.max_pending_responses_per_session);
+                session->close();
+            } else if (hs.method != "rpc.handshake" || !hs.wire_id.has_value()) {
+                session->enqueue_response(
+                    internal::build_error_response(hs.wire_id.value_or(nlohmann::json(nullptr)),
+                                                   ErrorCode::Unauthorized,
                                                    "最初に rpc.handshake を実行してください。"),
                     options.max_pending_responses_per_session);
                 session->close();
@@ -708,14 +905,36 @@ struct Host::Impl {
                 auto session = std::make_shared<ClientSession>();
                 session->session_id = next_session_id.fetch_add(1);
                 session->conn = std::move(conn);
+                shm.register_session(session->session_id);
+                auto done = std::make_shared<std::atomic<bool>>(false);
                 {
                     std::lock_guard lock(sessions_mutex);
+                    for (auto it = session_threads.begin(); it != session_threads.end();) {
+                        if (it->done->load(std::memory_order_acquire)) {
+                            if (it->thread.joinable()) {
+                                it->thread.join();
+                            }
+                            it = session_threads.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
                     if (stopping.load()) {
+                        shm.release_session_leases(session->session_id);
                         session->close();
                         break;
                     }
                     sessions.emplace(session->session_id, session);
-                    session_threads.emplace_back([this, session]() { run_session(session); });
+                    session_threads.push_back(WorkerSlot{
+                        std::thread([this, session, done]() {
+                            try {
+                                run_session(session);
+                            } catch (...) {
+                            }
+                            done->store(true, std::memory_order_release);
+                        }),
+                        done,
+                    });
                 }
             }
         });
@@ -725,6 +944,8 @@ struct Host::Impl {
         if (stopping.exchange(true)) {
             return;
         }
+        // UI スレッド上から stop() / ~Host() が呼ばれてもデッドロックしないよう先に待機を解除する。
+        abort_pending_ui_waits();
         internal::delete_session_file(session_file_path);
         session_file_path.clear();
 
@@ -741,7 +962,7 @@ struct Host::Impl {
             accept_thread.join();
         }
         std::vector<std::shared_ptr<ClientSession>> copy;
-        std::vector<std::thread> sthreads;
+        std::vector<WorkerSlot> sthreads;
         {
             std::lock_guard lock(sessions_mutex);
             for (auto& [_, s] : sessions)
@@ -750,9 +971,9 @@ struct Host::Impl {
         }
         for (const auto& s : copy)
             s->close();
-        for (auto& t : sthreads) {
-            if (t.joinable())
-                t.join();
+        for (auto& slot : sthreads) {
+            if (slot.thread.joinable())
+                slot.thread.join();
         }
         std::vector<WorkerSlot> wcopy;
         {
@@ -833,6 +1054,7 @@ std::uint64_t Host::spawn_script(const ScriptOptions& options) {
     auto script = internal::ActiveScript::start(sid, options, impl_->schema.env_prefix,
                                                 impl_->endpoint, impl_->auth_token);
     std::lock_guard lock(impl_->scripts_mutex);
+    impl_->reap_finished_scripts_locked();
     impl_->active_scripts.emplace(sid, std::move(script));
     return sid;
 }
@@ -841,6 +1063,7 @@ void Host::kill_script(std::uint64_t script_id) {
     std::shared_ptr<internal::ActiveScript> script;
     {
         std::lock_guard lock(impl_->scripts_mutex);
+        impl_->reap_finished_scripts_locked();
         if (auto it = impl_->active_scripts.find(script_id); it != impl_->active_scripts.end()) {
             script = std::move(it->second);
             impl_->active_scripts.erase(it);
@@ -859,6 +1082,7 @@ ScriptResult Host::run_script(const ScriptOptions& options, std::stop_token stop
                                                 impl_->endpoint, impl_->auth_token, stop_token);
     {
         std::lock_guard lock(impl_->scripts_mutex);
+        impl_->reap_finished_scripts_locked();
         impl_->active_scripts.emplace(sid, script);
     }
     ScriptResult res = script->wait();

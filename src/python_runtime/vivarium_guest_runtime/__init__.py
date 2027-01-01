@@ -1,4 +1,4 @@
-"""VivariumSharp の依存ゼロ Python ゲストランタイムパッケージ。"""
+"""vivarium-cpp の依存ゼロ Python ゲストランタイムパッケージ。"""
 
 # 例外階層・通信ランタイム・共有メモリ公開シンボルを単一名前空間から再エクスポートする。
 from ._errors import (

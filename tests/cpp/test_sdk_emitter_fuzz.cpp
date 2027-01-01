@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,21 @@ struct ShadowStruct {
     std::string builtins_val;
 };
 
+enum class FastMode { FastPath, SafeMode };
+
+struct NestedDefault {
+    std::string label;
+    std::vector<int> items;
+};
+
+struct DefaultConfig {
+    FastMode mode = FastMode::FastPath;
+    std::vector<std::string> tags;
+    std::map<std::string, int> counts;
+    NestedDefault nested;
+    std::optional<std::vector<int>> opt_nums;
+};
+
 } // namespace fuzz_types
 
 VIVARIUM_REGISTER_EMPTY_STRUCT(fuzz_types::EmptyMarker, "EmptyMarker", "空マーカー構造体。");
@@ -29,6 +46,26 @@ VIVARIUM_REGISTER_STRUCT(
     VIVARIUM_FIELD(fuzz_types::ShadowStruct, int_val, "int", "int フィールド。"),
     VIVARIUM_FIELD_DEFAULT(fuzz_types::ShadowStruct, float_val, "float", 3, "float フィールド。"),
     VIVARIUM_FIELD(fuzz_types::ShadowStruct, builtins_val, "builtins", "builtins フィールド。"));
+VIVARIUM_REGISTER_ENUM(fuzz_types::FastMode, "FastMode", "実行モード。",
+                       {fuzz_types::FastMode::FastPath, "FastPath", "fast", "高速経路。"},
+                       {fuzz_types::FastMode::SafeMode, "SafeMode", "safe", "安全経路。"});
+VIVARIUM_REGISTER_STRUCT(fuzz_types::NestedDefault, "NestedDefault", "入れ子既定値構造体。",
+                         VIVARIUM_FIELD_DEFAULT(fuzz_types::NestedDefault, label, "label",
+                                                std::string("init"), "ラベル。"),
+                         VIVARIUM_FIELD_DEFAULT(fuzz_types::NestedDefault, items, "items",
+                                                (std::vector<int>{1, 2}), "数値配列。"));
+VIVARIUM_REGISTER_STRUCT(
+    fuzz_types::DefaultConfig, "DefaultConfig", "非プリミティブ既定値検証構造体。",
+    VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, mode, "mode", fuzz_types::FastMode::FastPath,
+                           "実行モード。"),
+    VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, tags, "tags",
+                           (std::vector<std::string>{"a", "b"}), "タグ配列。"),
+    VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, counts, "counts",
+                           (std::map<std::string, int>{{"x", 1}}), "カウント辞書。"),
+    VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, nested, "nested",
+                           (fuzz_types::NestedDefault{"base", {3, 4}}), "入れ子設定。"),
+    VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, opt_nums, "optNums",
+                           (std::optional<std::vector<int>>{std::vector<int>{7}}), "任意配列。"));
 
 namespace {
 
@@ -121,5 +158,82 @@ TEST(SdkEmitterFuzzTest, HostileBuiltinsAndEmptyStructCompileAndQualifyBothClien
     std::filesystem::remove_all(tmp);
     contract.export_python_sdk(tmp.string());
     EXPECT_TRUE(run_python_check(tmp.string(), "hostile_sdk"));
+    std::filesystem::remove_all(tmp);
+}
+
+TEST(SdkEmitterFuzzTest, CollectionStructAndEnumDefaultsImportRoundTripAndIsolateInstances) {
+    vivarium::Contract contract("defaults_sdk");
+    contract.query(
+        "cfg.apply",
+        [](const fuzz_types::DefaultConfig& cfg, fuzz_types::FastMode mode,
+           const std::vector<std::string>& tags, const std::map<std::string, int>& counts,
+           const std::optional<std::vector<int>>& opt_nums,
+           const std::optional<std::vector<int>>& opt_none) {
+            fuzz_types::DefaultConfig out = cfg;
+            out.mode = mode;
+            out.tags = tags;
+            out.counts = counts;
+            out.opt_nums = opt_nums.has_value() ? opt_nums : opt_none;
+            return out;
+        },
+        vivarium::Arg<fuzz_types::DefaultConfig>(
+            "cfg",
+            fuzz_types::DefaultConfig{
+                fuzz_types::FastMode::SafeMode, {"p"}, {{"k", 2}}, {"arg", {9}}, std::nullopt},
+            "設定。"),
+        vivarium::Arg<fuzz_types::FastMode>("mode", fuzz_types::FastMode::FastPath, "モード。"),
+        vivarium::Arg<std::vector<std::string>>("tags", std::vector<std::string>{"t1"}, "タグ。"),
+        vivarium::Arg<std::map<std::string, int>>("counts", std::map<std::string, int>{{"c", 5}},
+                                                  "辞書。"),
+        vivarium::Arg<std::optional<std::vector<int>>>(
+            "optNums", std::optional<std::vector<int>>{std::vector<int>{8, 9}}, "任意配列。"),
+        vivarium::Arg<std::optional<std::vector<int>>>("optNone", std::nullopt, "空任意配列。"),
+        vivarium::Doc("非プリミティブ既定値引数と構造体既定値の検証メソッド。"));
+
+    const std::string py = contract.emit_python_sdk_init();
+    EXPECT_NE(py.find("FastMode.FAST_PATH"), std::string::npos);
+    EXPECT_EQ(py.find("FastMode.FAST\n"), std::string::npos);
+    EXPECT_NE(py.find("default_factory="), std::string::npos);
+    EXPECT_NE(py.find("_VIV_UNSET"), std::string::npos);
+
+    const auto tmp = std::filesystem::temp_directory_path() / "viv_cpp_sdk_defaults";
+    std::filesystem::remove_all(tmp);
+    contract.export_python_sdk(tmp.string());
+    ASSERT_TRUE(run_python_check(tmp.string(), "defaults_sdk"));
+
+    const auto probe = tmp / "_probe_defaults.py";
+    {
+        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
+        ofs << "import sys\n"
+               "sys.path.insert(0, sys.argv[1])\n"
+               "import defaults_sdk as sdk\n"
+               "assert sdk.FastMode.FAST_PATH.value == 'fast'\n"
+               "assert sdk.FastMode.SAFE_MODE.value == 'safe'\n"
+               "a = sdk.DefaultConfig()\n"
+               "b = sdk.DefaultConfig()\n"
+               "assert a.mode is sdk.FastMode.FAST_PATH\n"
+               "assert a.tags == ['a', 'b']\n"
+               "assert a.counts == {'x': 1}\n"
+               "assert a.nested.label == 'base' and a.nested.items == [3, 4]\n"
+               "assert a.opt_nums == [7]\n"
+               "a.tags.append('mut')\n"
+               "a.counts['y'] = 2\n"
+               "a.nested.items.append(99)\n"
+               "assert b.tags == ['a', 'b']\n"
+               "assert b.counts == {'x': 1}\n"
+               "assert b.nested.items == [3, 4]\n"
+               "rt = sdk.DefaultConfig.from_wire(b.to_wire())\n"
+               "assert rt == b\n"
+               "print('DEFAULTS_PY_PROBE_OK')\n";
+    }
+    const std::string py_exe = VIVARIUM_PYTHON_EXE;
+    const std::string inner =
+        "\"" + py_exe + "\" \"" + probe.string() + "\" \"" + tmp.string() + "\"";
+#ifdef _WIN32
+    const std::string cmd = "\"" + inner + "\"";
+#else
+    const std::string cmd = inner;
+#endif
+    EXPECT_EQ(std::system(cmd.c_str()), 0);
     std::filesystem::remove_all(tmp);
 }
