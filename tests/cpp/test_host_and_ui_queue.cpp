@@ -14,6 +14,16 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -424,4 +434,56 @@ TEST(HostAndUiQueueTest, NonStdCommitExceptionReleasesGateAndWatchdogStopSafe) {
     std::this_thread::sleep_for(std::chrono::milliseconds(140));
     EXPECT_FALSE(gate.interactive_tx().first.has_value());
     coord.shutdown();
+}
+
+TEST(HostAndUiQueueTest, RapidStartConnectAndStopDoesNotDeadlockListener) {
+    vivarium::Contract contract("rapid_stop_test");
+    for (int iter = 0; iter < 25; ++iter) {
+        vivarium::HostOptions opts;
+        opts.handshake_timeout = std::chrono::milliseconds(200);
+        vivarium::Host host(contract, opts);
+        host.start();
+        const std::string ep = host.endpoint();
+        std::atomic<bool> stop_clients{false};
+        std::vector<std::thread> clients;
+        clients.reserve(4);
+        for (int c = 0; c < 4; ++c) {
+            clients.emplace_back([&ep, &stop_clients]() {
+                while (!stop_clients.load(std::memory_order_acquire)) {
+#ifdef _WIN32
+                    const int wlen = MultiByteToWideChar(CP_UTF8, 0, ep.data(),
+                                                         static_cast<int>(ep.size()), nullptr, 0);
+                    if (wlen > 0) {
+                        std::wstring wep(static_cast<std::size_t>(wlen), L'\0');
+                        MultiByteToWideChar(CP_UTF8, 0, ep.data(), static_cast<int>(ep.size()),
+                                            wep.data(), wlen);
+                        HANDLE h = CreateFileW(wep.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                                               nullptr, OPEN_EXISTING, 0, nullptr);
+                        if (h != INVALID_HANDLE_VALUE) {
+                            CloseHandle(h);
+                        }
+                    }
+#else
+                    sockaddr_un addr{};
+                    if (ep.size() < sizeof(addr.sun_path)) {
+                        const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+                        if (fd >= 0) {
+                            addr.sun_family = AF_UNIX;
+                            std::memcpy(addr.sun_path, ep.c_str(), ep.size() + 1);
+                            (void)::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+                            ::close(fd);
+                        }
+                    }
+#endif
+                    std::this_thread::yield();
+                }
+            });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        host.stop();
+        stop_clients.store(true, std::memory_order_release);
+        for (auto& t : clients) {
+            t.join();
+        }
+    }
 }

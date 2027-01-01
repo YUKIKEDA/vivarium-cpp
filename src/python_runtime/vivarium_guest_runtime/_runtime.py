@@ -333,9 +333,13 @@ def discover_sessions(
             continue
         if info.get("packageName") != package_name:
             continue
+        raw_pid = info.get("pid", 0)
+        raw_start = info.get("processStartTime")
+        if isinstance(raw_pid, bool) or isinstance(raw_start, bool):
+            continue
         try:
-            rec_pid = int(info.get("pid", 0))
-            rec_start = int(info.get("processStartTime") or 0)
+            rec_pid = int(raw_pid)
+            rec_start = int(raw_start or 0)
         except (TypeError, ValueError):
             continue
         if pid is not None and rec_pid != pid:

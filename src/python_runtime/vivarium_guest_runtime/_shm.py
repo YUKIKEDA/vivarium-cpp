@@ -27,7 +27,7 @@ _DTYPE_INFO: dict[str, tuple[int, str, str, int, int]] = {
     "u32": (4, "I", "<u4", 1, 32),
     "u64": (8, "Q", "<u8", 1, 64),
     "f16": (2, "e", "<f2", 2, 16),
-    "bf16": (2, "H", "", 4, 16),
+    "bf16": (2, "", "", 4, 16),
     "f32": (4, "f", "<f4", 2, 32),
     "f64": (8, "d", "<f8", 2, 64),
 }
@@ -656,6 +656,12 @@ class SharedTensor:
             raise VivariumSharedMemoryError(-32005, "SharedTensor は既に閉じられています。")
         itemsize = _validate_tensor_ref(self.ref)
         _itemsize, fmt, _typestr, _dl_code, _dl_bits = _DTYPE_INFO[self.ref.dtype]
+        if not fmt:
+            raise VivariumSharedMemoryError(
+                -32005,
+                f"dtype '{self.ref.dtype}' は標準 memoryview に"
+                "直接変換できません。__dlpack__ を使用してください。",
+            )
         raw = self._blob.as_memoryview()
         if fmt == "e" and sys.version_info < (3, 12):
             return raw

@@ -601,6 +601,8 @@ class GuestRuntimeUnitTests(unittest.TestCase):
                 try:
                     with self.assertRaises(_errors.VivariumSharedMemoryError):
                         _ = t.__array_interface__
+                    with self.assertRaises(_errors.VivariumSharedMemoryError):
+                        _ = t.as_memoryview()
                     cap = t.__dlpack__()
                     del cap
                 finally:
@@ -615,6 +617,10 @@ class GuestRuntimeUnitTests(unittest.TestCase):
             (sdir / "arr.json").write_text("[]", encoding="utf-8")
             (sdir / "bad_pid.json").write_text(
                 json.dumps({"packageName": "pkg", "pid": "not-an-int"}),
+                encoding="utf-8",
+            )
+            (sdir / "bool_pid.json").write_text(
+                json.dumps({"packageName": "pkg", "pid": True, "processStartTime": False}),
                 encoding="utf-8",
             )
             self.assertEqual(

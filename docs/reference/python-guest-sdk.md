@@ -24,8 +24,8 @@
 
 ## SharedBlob / SharedTensor
 
-- `as_memoryview()` — 標準 `memoryview` を返します。
-- `__array_interface__` — NumPy の `np.asarray(view)` でゼロコピー参照されます。
+- `as_memoryview()` — 標準 `memoryview` を返します（`bf16` は標準書式が存在しないため `VivariumSharedMemoryError(-32005)` を送出します。`__dlpack__()` を使用してください）。
+- `__array_interface__` / `as_numpy()` — NumPy の `np.asarray(view)` でゼロコピー参照されます（`bf16` は標準 NumPy 非対応のため `VivariumSharedMemoryError(-32005)` を送出します。`__dlpack__()` を使用してください）。
 - `__dlpack__()` / `__dlpack_device__()` — PyTorch / JAX / CuPy の `from_dlpack(view)` でゼロコピー参照されます。
 - `flush()` — 書き込み内容を OS マッピングへフラッシュします。
 - `close()` — リースを解放します（外部ビュー生存時は `BufferError` を捕捉し専用スレッドへ遅延解放）。

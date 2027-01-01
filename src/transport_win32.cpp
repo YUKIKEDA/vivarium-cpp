@@ -273,31 +273,44 @@ class WinPipeListener final : public IpcListener {
             ++active_accepts_;
             active_accept_pipe_ = server;
         }
-        auto finish_accept = [&]() {
-            std::lock_guard lock(mutex_);
-            if (active_accept_pipe_ == server) {
-                active_accept_pipe_ = INVALID_HANDLE_VALUE;
-            }
-            if (active_accepts_ > 0) {
-                --active_accepts_;
-                if (active_accepts_ == 0) {
-                    accept_cv_.notify_all();
+        // スコープ脱出時の最後の操作として active_accepts_ を減算し、デストラクタとの競合を防ぐ。
+        struct AcceptScopeGuard {
+            WinPipeListener* self;
+            HANDLE* server_ptr;
+            ~AcceptScopeGuard() {
+                std::lock_guard lock(self->mutex_);
+                if (*server_ptr != INVALID_HANDLE_VALUE &&
+                    self->active_accept_pipe_ == *server_ptr) {
+                    self->active_accept_pipe_ = INVALID_HANDLE_VALUE;
+                }
+                if (self->active_accepts_ > 0) {
+                    --self->active_accepts_;
+                    if (self->active_accepts_ == 0) {
+                        self->accept_cv_.notify_all();
+                    }
                 }
             }
-        };
+        } guard{this, &server};
+
         if (server == INVALID_HANDLE_VALUE) {
+            HANDLE created = INVALID_HANDLE_VALUE;
             try {
-                server = create_instance(/*first=*/false);
+                created = create_instance(/*first=*/false);
+            } catch (...) {
+                return nullptr;
+            }
+            bool was_closed = false;
+            {
                 std::lock_guard lock(mutex_);
                 if (closed_) {
-                    CloseHandle(server);
-                    server = INVALID_HANDLE_VALUE;
-                    finish_accept();
-                    return nullptr;
+                    was_closed = true;
+                } else {
+                    server = created;
+                    active_accept_pipe_ = server;
                 }
-                active_accept_pipe_ = server;
-            } catch (...) {
-                finish_accept();
+            }
+            if (was_closed) {
+                CloseHandle(created);
                 return nullptr;
             }
         }
@@ -326,23 +339,41 @@ class WinPipeListener final : public IpcListener {
         bool is_closed = false;
         {
             std::lock_guard lock(mutex_);
+            // close() がロック保持下で CancelIoEx する前にハンドル登録を必ず解除する。
+            if (active_accept_pipe_ == server) {
+                active_accept_pipe_ = INVALID_HANDLE_VALUE;
+            }
             is_closed = closed_;
         }
         if (!connected || is_closed) {
-            finish_accept();
             CloseHandle(server);
             return nullptr;
         }
 
-        finish_accept();
-        // 次クライアント受け入れ用のインスタンスを即座に補充しておく。
+        // 次クライアント受け入れ用のインスタンスをロック外で補充しておく。
+        bool need_replenish = false;
         {
             std::lock_guard lock(mutex_);
-            if (!closed_ && pending_pipe_ == INVALID_HANDLE_VALUE) {
-                try {
-                    pending_pipe_ = create_instance(/*first=*/false);
-                } catch (...) {
-                    pending_pipe_ = INVALID_HANDLE_VALUE;
+            need_replenish = !closed_ && pending_pipe_ == INVALID_HANDLE_VALUE;
+        }
+        if (need_replenish) {
+            HANDLE next_pipe = INVALID_HANDLE_VALUE;
+            try {
+                next_pipe = create_instance(/*first=*/false);
+            } catch (...) {
+                next_pipe = INVALID_HANDLE_VALUE;
+            }
+            if (next_pipe != INVALID_HANDLE_VALUE) {
+                bool stored = false;
+                {
+                    std::lock_guard lock(mutex_);
+                    if (!closed_ && pending_pipe_ == INVALID_HANDLE_VALUE) {
+                        pending_pipe_ = next_pipe;
+                        stored = true;
+                    }
+                }
+                if (!stored) {
+                    CloseHandle(next_pipe);
                 }
             }
         }
@@ -351,7 +382,6 @@ class WinPipeListener final : public IpcListener {
 
     void close() noexcept override {
         HANDLE pending = INVALID_HANDLE_VALUE;
-        HANDLE active = INVALID_HANDLE_VALUE;
         {
             std::lock_guard lock(mutex_);
             if (closed_) {
@@ -359,13 +389,14 @@ class WinPipeListener final : public IpcListener {
             }
             closed_ = true;
             pending = std::exchange(pending_pipe_, INVALID_HANDLE_VALUE);
-            active = active_accept_pipe_;
-        }
-        if (cancel_evt_ != nullptr) {
-            SetEvent(cancel_evt_);
-        }
-        if (active != INVALID_HANDLE_VALUE) {
-            CancelIoEx(active, nullptr);
+            // SetEvent と CancelIoEx はノンブロッキングのため mutex_ 内で呼び、HANDLE
+            // 再利用競合を防ぐ。
+            if (cancel_evt_ != nullptr) {
+                SetEvent(cancel_evt_);
+            }
+            if (active_accept_pipe_ != INVALID_HANDLE_VALUE) {
+                CancelIoEx(active_accept_pipe_, nullptr);
+            }
         }
         if (pending != INVALID_HANDLE_VALUE) {
             CancelIoEx(pending, nullptr);
