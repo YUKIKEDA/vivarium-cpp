@@ -1,0 +1,21 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+install/
+docs/_build/
+docs/_doxygen/
+
+# Python caches / virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db

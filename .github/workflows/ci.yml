@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-cross-platform:
+    name: C++23 (${{ matrix.os }}, sanitizers=${{ matrix.sanitizers }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            sanitizers: "OFF"
+            tsan: "OFF"
+            install_smoke: true
+          - os: ubuntu-latest
+            sanitizers: "ON"
+            tsan: "OFF"
+            install_smoke: false
+          - os: ubuntu-latest
+            sanitizers: "OFF"
+            tsan: "ON"
+            install_smoke: false
+          - os: macos-latest
+            sanitizers: "OFF"
+            tsan: "OFF"
+            install_smoke: true
+          - os: windows-latest
+            sanitizers: "OFF"
+            tsan: "OFF"
+            install_smoke: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install Ninja on Unix
+        if: runner.os != 'Windows'
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y ninja-build
+          else
+            brew install ninja
+          fi
+
+      - name: Setup MSVC developer command prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVIVARIUM_WARNINGS_AS_ERRORS=ON \
+            -DVIVARIUM_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+            -DVIVARIUM_ENABLE_TSAN=${{ matrix.tsan }}
+
+      - name: Build
+        shell: bash
+        run: cmake --build build
+
+      - name: Run tests (ctest)
+        shell: bash
+        run: |
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure -j 4
+          else
+            ctest --test-dir build --output-on-failure -j 4
+          fi
+
+      - name: Run studio examples
+        shell: bash
+        run: |
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ./build/vivarium_console_studio | tee console_out.txt
+            grep -q "CPP_STUDIO_DEMO_OK" console_out.txt
+            setarch "$(uname -m)" -R ./build/vivarium_gui_pump_studio | tee gui_out.txt
+            grep -q "GUI_PUMP_DEMO_OK" gui_out.txt
+          else
+            ./build/vivarium_console_studio | tee console_out.txt
+            grep -q "CPP_STUDIO_DEMO_OK" console_out.txt
+            ./build/vivarium_gui_pump_studio | tee gui_out.txt
+            grep -q "GUI_PUMP_DEMO_OK" gui_out.txt
+          fi
+
+      - name: Python QA (ruff + 3-OS ty)
+        shell: bash
+        run: |
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ./build/vivarium_console_studio --export-sdk build/tmp_sdk
+          else
+            ./build/vivarium_console_studio --export-sdk build/tmp_sdk
+          fi
+          uvx ruff check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
+          uvx ruff format --check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
+          for plat in linux win32 darwin; do
+            uvx ty check --platform "$plat" --error-on-warning --python-version 3.11 \
+              --extra-search-path src/python_runtime \
+              --extra-search-path build/tmp_sdk \
+              src/python_runtime/vivarium_guest_runtime tests/python build/tmp_sdk
+          done
+
+      - name: Out-of-tree find_package consumer smoke
+        if: matrix.install_smoke
+        shell: bash
+        run: |
+          cmake --install build --prefix build/install_prefix
+          mkdir -p build/consumer_smoke
+          cat > build/consumer_smoke/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.25)
+          project(vivarium_consumer_smoke LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 23)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_EXTENSIONS OFF)
+          find_package(Vivarium CONFIG REQUIRED)
+          add_executable(consumer_smoke main.cpp)
+          target_link_libraries(consumer_smoke PRIVATE vivarium::vivarium)
+          EOF
+          cat > build/consumer_smoke/main.cpp <<'EOF'
+          #include <iostream>
+          #include "vivarium/vivarium.hpp"
+          int main() {
+              vivarium::Contract contract("consumer_demo");
+              contract.query("math.add", [](int a, int b) { return a + b; },
+                             vivarium::Arg<int>("a", "lhs"),
+                             vivarium::Arg<int>("b", "rhs"),
+                             vivarium::Doc("Add two integers."));
+              vivarium::Host host(contract);
+              host.start();
+              host.stop();
+              std::cout << "CPP_CONSUMER_SMOKE_OK\n";
+              return 0;
+          }
+          EOF
+          cmake -S build/consumer_smoke -B build/consumer_smoke/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/install_prefix"
+          cmake --build build/consumer_smoke/build
+          ./build/consumer_smoke/build/consumer_smoke | grep -q "CPP_CONSUMER_SMOKE_OK"
+
+  docs-and-quality:
+    name: Docs, Doxygen, API coverage, Format
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build doxygen clang-format
+
+      - name: Configure and build library
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVIVARIUM_BUILD_TESTS=OFF \
+            -DVIVARIUM_BUILD_EXAMPLES=OFF \
+            -DVIVARIUM_WARNINGS_AS_ERRORS=ON
+          cmake --build build
+
+      - name: Run quality checks (clang-format, Doxygen, coverage, cpp compile, Sphinx)
+        run: |
+          uv run --with sphinx --with breathe --with furo --with myst-parser \
+            python tools/check_quality.py --build-dir build --check-format
