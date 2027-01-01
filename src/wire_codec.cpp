@@ -75,14 +75,16 @@ bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_s
             }
             const std::string header(buffer.data(), sep);
             buffer.erase(0, sep + 4);
+            const std::string_view header_sv(header);
 
             std::optional<std::size_t> content_length;
             std::size_t pos = 0;
-            while (pos < header.size()) {
-                const std::size_t line_end = header.find("\r\n", pos);
-                const std::string_view line = header.substr(
-                    pos, line_end == std::string_view::npos ? header.size() - pos : line_end - pos);
-                pos = line_end == std::string_view::npos ? header.size() : line_end + 2;
+            while (pos < header_sv.size()) {
+                const std::size_t line_end = header_sv.find("\r\n", pos);
+                const std::string_view line = header_sv.substr(
+                    pos,
+                    line_end == std::string_view::npos ? header_sv.size() - pos : line_end - pos);
+                pos = line_end == std::string_view::npos ? header_sv.size() : line_end + 2;
 
                 const std::size_t colon = line.find(':');
                 if (colon == std::string_view::npos) {

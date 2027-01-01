@@ -31,18 +31,13 @@ namespace vivarium::internal {
 
 namespace {
 
+#ifdef _WIN32
 std::string path_to_utf8(const std::filesystem::path& p) {
     const std::u8string u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
-std::filesystem::path utf8_to_path(std::string_view s) {
-    return std::filesystem::path(
-        std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
 std::string get_env_string(const char* name) {
-#ifdef _WIN32
     const std::wstring wname(name, name + std::strlen(name));
     const DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
     if (needed == 0) {
@@ -63,13 +58,8 @@ std::string get_env_string(const char* name) {
     WideCharToMultiByte(CP_UTF8, 0, wbuf.data(), static_cast<int>(wbuf.size()), out.data(), n,
                         nullptr, nullptr);
     return out;
-#else
-    if (const char* v = std::getenv(name); v != nullptr) {
-        return std::string(v);
-    }
-    return {};
-#endif
 }
+#endif
 
 std::string iso8601_utc_now() {
     const auto now = std::chrono::system_clock::now();

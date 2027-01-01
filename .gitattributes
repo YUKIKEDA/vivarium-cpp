@@ -1,0 +1,12 @@
+# Enforce LF line endings across all OSes so ruff format --check and shell scripts match.
+* text=auto eol=lf
+*.py text eol=lf
+*.pyi text eol=lf
+*.hpp text eol=lf
+*.cpp text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf

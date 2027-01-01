@@ -348,8 +348,8 @@ ActiveScript::start(std::uint64_t script_id, const ScriptOptions& options,
         ::close(out_pipe[1]);
         ::close(err_pipe[0]);
         ::close(err_pipe[1]);
-        if (!work_dir.empty()) {
-            (void)::chdir(work_dir.c_str());
+        if (!work_dir.empty() && ::chdir(work_dir.c_str()) != 0) {
+            ::_exit(126);
         }
         for (const auto& [k, v] : env_overrides) {
             if (v.has_value())
