@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
 #include "vivarium/schema.hpp"
 
 #include <string>
@@ -19,6 +20,6 @@ namespace vivarium::internal {
  * @param ir 検証済み @ref vivarium::SchemaIr 。
  * @return UTF-8 / LF の Python ソース文字列。
  */
-[[nodiscard]] std::string emit_python_init_py(const SchemaIr& ir);
+[[nodiscard]] VIVARIUM_API std::string emit_python_init_py(const SchemaIr& ir);
 
 } // namespace vivarium::internal

@@ -31,16 +31,82 @@ int base64_char_value(char ch) noexcept {
     return -1;
 }
 
+bool is_ascii_ident(std::string_view s) {
+    if (s.empty()) {
+        return false;
+    }
+    const auto first = static_cast<unsigned char>(s.front());
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
+        return false;
+    }
+    for (unsigned char c : s) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_dotted_ident(std::string_view s, bool allow_multi_dot) {
+    if (s.empty()) {
+        return false;
+    }
+    std::size_t pos = 0;
+    int parts = 0;
+    while (pos <= s.size()) {
+        const std::size_t dot = s.find('.', pos);
+        const std::string_view seg =
+            dot == std::string_view::npos ? s.substr(pos) : s.substr(pos, dot - pos);
+        if (!is_ascii_ident(seg)) {
+            return false;
+        }
+        ++parts;
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        pos = dot + 1;
+    }
+    return allow_multi_dot ? (parts >= 1) : (parts == 1 || parts == 2);
+}
+
+std::string escape_py_ident_for_check(std::string_view raw, bool is_param) {
+    static const std::unordered_set<std::string_view> kKeywords = {
+        "False",   "None",     "True",     "and",    "as",   "assert", "async",  "await",
+        "break",   "class",    "continue", "def",    "del",  "elif",   "else",   "except",
+        "finally", "for",      "from",     "global", "if",   "import", "in",     "is",
+        "lambda",  "nonlocal", "not",      "or",     "pass", "raise",  "return", "try",
+        "while",   "with",     "yield",    "match",  "case", "type",
+    };
+    static const std::unordered_set<std::string_view> kClassReserved = {
+        "self", "cls", "_viv_raw", "to_wire", "from_wire", "__slots__",
+    };
+    static const std::unordered_set<std::string_view> kParamReserved = {
+        "timeout", "on_progress", "_viv_params", "_viv_res", "bool", "int",
+        "float",   "str",         "bytes",       "list",     "dict", "tuple",
+        "object",  "isinstance",  "base64",      "cast",
+    };
+    std::string s = raw.empty() ? std::string("value") : std::string(raw);
+    if (std::isdigit(static_cast<unsigned char>(s[0]))) {
+        s.insert(s.begin(), '_');
+    }
+    if (s.starts_with("_viv_")) {
+        s.insert(s.begin(), 'v');
+    }
+    if (kKeywords.contains(s) || kClassReserved.contains(s)) {
+        s.push_back('_');
+    }
+    if (is_param && kParamReserved.contains(s)) {
+        s.push_back('_');
+    }
+    return s;
+}
+
 bool is_valid_wire_name(std::string_view wire_name) {
     if (wire_name.empty() || wire_name.starts_with("rpc.") || wire_name.starts_with("$/")) {
         return false;
     }
-    const std::size_t dot = wire_name.find('.');
-    if (dot == std::string_view::npos) {
-        return true;
-    }
-    return dot > 0 && dot + 1 < wire_name.size() &&
-           wire_name.find('.', dot + 1) == std::string_view::npos;
+    return is_dotted_ident(wire_name, /*allow_multi_dot=*/false);
 }
 
 bool is_reserved_client_member(std::string_view name) {
@@ -230,9 +296,16 @@ void SchemaIr::register_enum(EnumSchema schema) {
             return;
         }
     }
+    if (!is_ascii_ident(schema.id)) {
+        throw VivariumException("不正な列挙型 ID です: '" + schema.id + "'。");
+    }
     std::unordered_set<std::string> wires;
     std::unordered_set<std::string> py_names;
     for (const auto& m : schema.members) {
+        if (!is_ascii_ident(m.name)) {
+            throw VivariumException("列挙型 '" + schema.id + "' の不正なメンバー名です: '" +
+                                    m.name + "'。");
+        }
         if (!wires.insert(m.wire_name).second) {
             throw VivariumException("列挙型 '" + schema.id + "' 内でワイヤ名 '" + m.wire_name +
                                     "' が重複しています。");
@@ -255,6 +328,9 @@ void SchemaIr::register_struct(StructSchema schema) {
             return;
         }
     }
+    if (!is_ascii_ident(schema.id)) {
+        throw VivariumException("不正な構造体 ID です: '" + schema.id + "'。");
+    }
     if (!schema.is_empty && schema.fields.empty()) {
         throw VivariumException("構造体 '" + schema.id +
                                 "' にフィールドがありません。空構造体には "
@@ -263,13 +339,18 @@ void SchemaIr::register_struct(StructSchema schema) {
     std::unordered_set<std::string> seen_wires;
     std::unordered_set<std::string> seen_py;
     for (const auto& f : schema.fields) {
+        if (!is_ascii_ident(f.name)) {
+            throw VivariumException("構造体 '" + schema.id + "' の不正なフィールド名です: '" +
+                                    f.name + "'。");
+        }
         if (!seen_wires.insert(f.wire_name).second) {
             throw VivariumException("構造体 '" + schema.id + "' 内で JSON キー '" + f.wire_name +
                                     "' が重複しています。");
         }
-        if (!seen_py.insert(to_snake_case(f.name)).second) {
+        const std::string py_field = escape_py_ident_for_check(to_snake_case(f.name), false);
+        if (!seen_py.insert(py_field).second) {
             throw VivariumException("構造体 '" + schema.id + "' 内で Python フィールド名 '" +
-                                    f.name + "' が重複しています。");
+                                    py_field + "'（元: '" + f.name + "'）が衝突しています。");
         }
         if (f.has_default) {
             validate_default_value(f.type, f.default_json, schema.id + "." + f.name);
@@ -318,7 +399,9 @@ void SchemaIr::validate_default_value(const TypeRef& type, const nlohmann::json&
         return;
     }
     if (type.kind == TypeKind::Float || type.kind == TypeKind::Double) {
-        if (!value.is_number() || !std::isfinite(value.get<double>())) {
+        if (!value.is_number() || !std::isfinite(value.get<double>()) ||
+            (type.kind == TypeKind::Float &&
+             !std::isfinite(static_cast<float>(value.get<double>())))) {
             throw VivariumException(
                 std::string(owner) +
                 ": 非有限の浮動小数点数 (NaN / Infinity) は既定値に使用できません。");
@@ -362,9 +445,16 @@ void SchemaIr::validate_all() const {
             claim(v.py_class_name, "union_variant");
     }
 
+    for (const auto& ev : events) {
+        if (!is_dotted_ident(ev.topic, /*allow_multi_dot=*/true)) {
+            throw VivariumException("不正なイベントトピック名です: '" + ev.topic + "'。");
+        }
+    }
+
     std::unordered_set<std::string> seen_wires;
     std::unordered_set<std::string> top_methods;
     std::unordered_set<std::string> ns_attrs;
+    std::unordered_map<std::string, std::unordered_set<std::string>> ns_methods;
     for (const auto& m : methods) {
         if (!is_valid_wire_name(m.wire_name)) {
             throw VivariumException("不正なワイヤ名です: '" + m.wire_name + "'。");
@@ -372,20 +462,39 @@ void SchemaIr::validate_all() const {
         if (!seen_wires.insert(m.wire_name).second) {
             throw VivariumException("重複するワイヤ名です: '" + m.wire_name + "'。");
         }
+        std::unordered_set<std::string> seen_params;
+        for (const auto& p : m.params) {
+            if (!is_ascii_ident(p.name)) {
+                throw VivariumException("メソッド '" + m.wire_name + "' の不正な引数名です: '" +
+                                        p.name + "'。");
+            }
+            const std::string py_p = escape_py_ident_for_check(to_snake_case(p.name), true);
+            if (!seen_params.insert(py_p).second) {
+                throw VivariumException("メソッド '" + m.wire_name + "' 内で Python 引数名 '" +
+                                        py_p + "' が衝突しています。");
+            }
+        }
+        const std::string py_m = escape_py_ident_for_check(to_snake_case(m.name), false);
         if (m.ns.empty()) {
-            const std::string py_m = to_snake_case(m.name);
             if (is_reserved_client_member(py_m)) {
                 throw VivariumException("トップレベルメソッド '" + m.wire_name +
                                         "' が Client 予約名と衝突しています。");
             }
-            top_methods.insert(py_m);
+            if (!top_methods.insert(py_m).second) {
+                throw VivariumException("トップレベルメソッド '" + m.wire_name +
+                                        "' の Python 名 '" + py_m + "' が衝突しています。");
+            }
         } else {
-            const std::string py_ns = to_snake_case(m.ns);
+            const std::string py_ns = escape_py_ident_for_check(to_snake_case(m.ns), false);
             if (is_reserved_client_member(py_ns)) {
                 throw VivariumException("名前空間 '" + m.ns +
                                         "' が Client 予約名と衝突しています。");
             }
             ns_attrs.insert(py_ns);
+            if (!ns_methods[py_ns].insert(py_m).second) {
+                throw VivariumException("名前空間 '" + m.ns + "' 内でメソッド '" + m.wire_name +
+                                        "' の Python 名 '" + py_m + "' が衝突しています。");
+            }
         }
     }
     for (const auto& ns : ns_attrs) {

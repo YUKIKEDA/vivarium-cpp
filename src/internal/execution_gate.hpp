@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
+
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -29,25 +31,25 @@ class ExecutionGate {
     class Ticket {
       public:
         Ticket() = default;
-        Ticket(ExecutionGate* gate, std::uint64_t id, bool is_write, std::uint64_t session_id,
-               bool bypass_tx);
+        VIVARIUM_API Ticket(ExecutionGate* gate, std::uint64_t id, bool is_write,
+                            std::uint64_t session_id, bool bypass_tx);
         Ticket(const Ticket&) = delete;
         Ticket& operator=(const Ticket&) = delete;
-        Ticket(Ticket&& other) noexcept;
-        Ticket& operator=(Ticket&& other) noexcept;
-        ~Ticket();
+        VIVARIUM_API Ticket(Ticket&& other) noexcept;
+        VIVARIUM_API Ticket& operator=(Ticket&& other) noexcept;
+        VIVARIUM_API ~Ticket();
 
         /**
          * @brief 順番が到来するかキャンセルされるまで待機します。
          * @param stop_token キャンセル監視トークン。
          * @return 取得成功時 `true`、キャンセル時 `false`。
          */
-        bool wait(std::stop_token stop_token = {});
+        VIVARIUM_API bool wait(std::stop_token stop_token = {});
 
         /**
          * @brief 保持中のゲートまたはキュー内エントリを解放します（冪等）。
          */
-        void release() noexcept;
+        VIVARIUM_API void release() noexcept;
 
       private:
         ExecutionGate* gate_ = nullptr;
@@ -66,8 +68,8 @@ class ExecutionGate {
      * @param bypass_interactive_tx_wait 強制ロールバック等の割り込み許可フラグ。
      * @return RAII @ref Ticket 。
      */
-    [[nodiscard]] Ticket enqueue(bool is_write, std::uint64_t session_id,
-                                 bool bypass_interactive_tx_wait = false);
+    [[nodiscard]] VIVARIUM_API Ticket enqueue(bool is_write, std::uint64_t session_id,
+                                              bool bypass_interactive_tx_wait = false);
 
     /**
      * @brief 指定セッションで対話型トランザクション所有を開始します。
@@ -75,19 +77,20 @@ class ExecutionGate {
      * @param tx_id トランザクション ID。
      * @return 開始成功時 `true`、既に別トランザクション稼働中なら `false`。
      */
-    bool try_begin_interactive_tx(std::uint64_t session_id, std::uint64_t tx_id);
+    VIVARIUM_API bool try_begin_interactive_tx(std::uint64_t session_id, std::uint64_t tx_id);
 
     /**
      * @brief アクティブな対話型トランザクションの所有権を解放します。
      * @param tx_id 終了対象トランザクション ID（0 指定時は無条件）。
      */
-    void end_interactive_tx(std::uint64_t tx_id);
+    VIVARIUM_API void end_interactive_tx(std::uint64_t tx_id);
 
     /**
      * @brief 現在の対話型トランザクション所有者と ID を取得します。
      * @return `(owner_session_id, active_tx_id)`（非稼働時は `(nullopt, 0)`）。
      */
-    [[nodiscard]] std::pair<std::optional<std::uint64_t>, std::uint64_t> interactive_tx() const;
+    [[nodiscard]] VIVARIUM_API std::pair<std::optional<std::uint64_t>, std::uint64_t>
+    interactive_tx() const;
 
   private:
     struct QueueEntry {

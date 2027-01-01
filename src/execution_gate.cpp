@@ -47,7 +47,7 @@ bool ExecutionGate::Ticket::wait(std::stop_token stop_token) {
     }
 
     std::unique_lock lock(gate_->mutex_);
-    const bool ok = gate_->cv_.wait(lock, stop_token, [&]() {
+    const bool ok = gate_->cv_.wait(lock, std::move(stop_token), [&]() {
         for (const auto& entry : gate_->queue_) {
             if (entry.id == id_) {
                 return gate_->can_acquire_locked(entry);

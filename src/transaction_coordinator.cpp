@@ -27,14 +27,23 @@ TransactionCoordinator::TransactionCoordinator(ExecutionGate& gate, TransactionH
 }
 
 TransactionCoordinator::~TransactionCoordinator() {
+    shutdown();
+}
+
+void TransactionCoordinator::shutdown() noexcept {
+    std::thread to_join;
     {
         std::lock_guard lock(state_mutex_);
         stopping_ = true;
         has_deadline_ = false;
+        active_owner_requests_ = 0;
+        if (watchdog_thread_.joinable()) {
+            to_join = std::move(watchdog_thread_);
+        }
     }
     timer_cv_.notify_all();
-    if (watchdog_thread_.joinable()) {
-        watchdog_thread_.join();
+    if (to_join.joinable()) {
+        to_join.join();
     }
 }
 
@@ -75,7 +84,7 @@ void TransactionCoordinator::ensure_no_stale_interactive_tx(
 
 nlohmann::json TransactionCoordinator::handle_batch(std::uint64_t session_id, std::uint64_t req_id,
                                                     const nlohmann::json& params,
-                                                    std::stop_token stop_token) {
+                                                    const std::stop_token& stop_token) {
     auto [owner, _] = gate_.interactive_tx();
     if (owner.has_value()) {
         throw RpcException(ErrorCode::TransactionAborted,
@@ -169,6 +178,19 @@ nlohmann::json TransactionCoordinator::handle_batch(std::uint64_t session_id, st
             include_exception_details_ ? ex.what() : "ホスト内部でエラーが発生しました。";
         throw RpcException(ErrorCode::TransactionAborted,
                            "バッチトランザクションをロールバックしました: " + detail);
+    } catch (...) {
+        tracker.rollback(lease_releaser_);
+        if (handler_ != nullptr) {
+            try {
+                run_tx_callback([&]() { handler_->rollback(tx_id); });
+            } catch (...) {
+            }
+        }
+        const std::string detail = include_exception_details_
+                                       ? "非標準例外が発生しました。"
+                                       : "ホスト内部でエラーが発生しました。";
+        throw RpcException(ErrorCode::TransactionAborted,
+                           "バッチトランザクションをロールバックしました: " + detail);
     }
 
     return {{"txId", tx_id}, {"results", std::move(results)}};
@@ -257,6 +279,23 @@ nlohmann::json TransactionCoordinator::handle_tx_commit(std::uint64_t session_id
             include_exception_details_ ? ex.what() : "ホスト内部でエラーが発生しました。";
         throw RpcException(ErrorCode::TransactionAborted,
                            "コミット失敗によりロールバックしました: " + detail);
+    } catch (...) {
+        if (tracker) {
+            tracker->rollback(lease_releaser_);
+        }
+        if (handler_ != nullptr) {
+            try {
+                run_tx_callback([&]() { handler_->rollback(active_tx_id); });
+            } catch (...) {
+            }
+        }
+        state.timed_out.store(false);
+        gate_.end_interactive_tx(active_tx_id);
+        const std::string detail = include_exception_details_
+                                       ? "非標準例外が発生しました。"
+                                       : "ホスト内部でエラーが発生しました。";
+        throw RpcException(ErrorCode::TransactionAborted,
+                           "コミット失敗によりロールバックしました: " + detail);
     }
 
     state.timed_out.store(false);
@@ -299,7 +338,8 @@ void TransactionCoordinator::rollback_expired_on_gate(
     std::uint64_t expired_tx_id = 0;
     {
         std::lock_guard lock(state_mutex_);
-        if (has_deadline_ && !timer_paused_ && std::chrono::steady_clock::now() >= deadline_) {
+        if (has_deadline_ && active_owner_requests_ == 0 &&
+            std::chrono::steady_clock::now() >= deadline_) {
             expired_tx_id = timer_tx_id_;
             has_deadline_ = false;
             timer_tx_id_ = 0;
@@ -333,29 +373,42 @@ void TransactionCoordinator::rollback_expired_on_gate(
     gate_.end_interactive_tx(active_tx_id);
 }
 
-void TransactionCoordinator::pause_timer_if_owner(std::uint64_t session_id) {
+std::uint64_t TransactionCoordinator::pause_timer_if_owner(std::uint64_t session_id) {
     auto [owner, active_tx_id] = gate_.interactive_tx();
     if (!owner.has_value() || *owner != session_id || active_tx_id == 0) {
-        return;
+        return 0;
     }
     std::lock_guard lock(state_mutex_);
     if (timer_tx_id_ == active_tx_id) {
-        timer_paused_ = true;
+        ++active_owner_requests_;
         has_deadline_ = false;
+        return active_tx_id;
     }
+    return 0;
 }
 
-void TransactionCoordinator::resume_timer_if_owner(std::uint64_t session_id) {
-    auto [owner, active_tx_id] = gate_.interactive_tx();
-    if (!owner.has_value() || *owner != session_id || active_tx_id == 0) {
+void TransactionCoordinator::resume_timer_if_owner(std::uint64_t session_id,
+                                                   std::uint64_t paused_tx_id) {
+    if (paused_tx_id == 0) {
         return;
     }
+    auto [owner, active_tx_id] = gate_.interactive_tx();
+    if (!owner.has_value() || *owner != session_id || active_tx_id != paused_tx_id) {
+        return;
+    }
+    bool rearmed = false;
     {
         std::lock_guard lock(state_mutex_);
-        timer_paused_ = false;
-        arm_timer_locked(active_tx_id);
+        if (timer_tx_id_ == paused_tx_id && active_owner_requests_ > 0) {
+            if (--active_owner_requests_ == 0) {
+                arm_timer_locked(active_tx_id);
+                rearmed = true;
+            }
+        }
     }
-    timer_cv_.notify_all();
+    if (rearmed) {
+        timer_cv_.notify_all();
+    }
 }
 
 void TransactionCoordinator::touch_timer_if_owner(std::uint64_t session_id) {
@@ -363,13 +416,17 @@ void TransactionCoordinator::touch_timer_if_owner(std::uint64_t session_id) {
     if (!owner.has_value() || *owner != session_id || active_tx_id == 0) {
         return;
     }
+    bool rearmed = false;
     {
         std::lock_guard lock(state_mutex_);
-        if (!timer_paused_) {
+        if (active_owner_requests_ == 0 && timer_tx_id_ == active_tx_id) {
             arm_timer_locked(active_tx_id);
+            rearmed = true;
         }
     }
-    timer_cv_.notify_all();
+    if (rearmed) {
+        timer_cv_.notify_all();
+    }
 }
 
 void TransactionCoordinator::force_rollback(std::uint64_t session_id, std::uint64_t tx_id,
@@ -408,7 +465,7 @@ void TransactionCoordinator::disarm_timer() {
     std::lock_guard lock(state_mutex_);
     timer_tx_id_ = 0;
     has_deadline_ = false;
-    timer_paused_ = false;
+    active_owner_requests_ = 0;
 }
 
 void TransactionCoordinator::run_tx_callback(std::function<void()> fn) {
@@ -438,9 +495,10 @@ void TransactionCoordinator::watchdog_loop() {
             if (stopping_) {
                 return;
             }
-            if (!has_deadline_ || timer_paused_) {
-                timer_cv_.wait(lock,
-                               [&]() { return stopping_ || (has_deadline_ && !timer_paused_); });
+            if (!has_deadline_ || active_owner_requests_ > 0) {
+                timer_cv_.wait(lock, [&]() {
+                    return stopping_ || (has_deadline_ && active_owner_requests_ == 0);
+                });
                 continue;
             }
             if (std::chrono::steady_clock::now() < deadline_) {

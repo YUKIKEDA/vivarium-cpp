@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -15,7 +17,7 @@ namespace vivarium::internal {
  * @param raw 入力文字列。
  * @return サニタイズ済みセグメント。
  */
-[[nodiscard]] std::string sanitize_segment(std::string_view raw);
+[[nodiscard]] VIVARIUM_API std::string sanitize_segment(std::string_view raw);
 
 /**
  * @brief 現在のプロセスの起動時刻トークン（PID 再利用検知用）を取得します。

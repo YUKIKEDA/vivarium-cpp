@@ -121,8 +121,11 @@ class PosixUnixConnection final : public IpcConnection {
         int to_close = -1;
         {
             std::lock_guard lock(io_mutex_);
-            if (active_ops_ > 0 && --active_ops_ == 0) {
-                to_close = std::exchange(fd_, -1);
+            if (active_ops_ > 0) {
+                --active_ops_;
+                if (active_ops_ == 0) {
+                    to_close = std::exchange(fd_, -1);
+                }
             }
         }
         if (to_close >= 0) {
@@ -136,6 +139,16 @@ class PosixUnixConnection final : public IpcConnection {
     bool closed_ = false;
     std::mutex write_mutex_;
 };
+
+void set_cloexec(int fd) noexcept {
+    if (fd < 0) {
+        return;
+    }
+    const int flags = ::fcntl(fd, F_GETFD);
+    if (flags >= 0) {
+        (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+}
 
 void prepare_custom_socket_path(const std::string& path) {
     struct stat st{};
@@ -169,10 +182,15 @@ class PosixUnixListener final : public IpcListener {
             throw VivariumException("Unix ドメインソケットパスが OS 上限を超えています: " +
                                     endpoint_);
         }
-        fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        int sock_type = SOCK_STREAM;
+#ifdef SOCK_CLOEXEC
+        sock_type |= SOCK_CLOEXEC;
+#endif
+        fd_ = ::socket(AF_UNIX, sock_type, 0);
         if (fd_ < 0) {
             throw VivariumException("AF_UNIX ソケット作成に失敗しました。");
         }
+        set_cloexec(fd_);
         addr.sun_family = AF_UNIX;
         std::memcpy(addr.sun_path, endpoint_.c_str(), endpoint_.size() + 1);
         if (::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
@@ -214,12 +232,17 @@ class PosixUnixListener final : public IpcListener {
             if (pr == 0) {
                 continue;
             }
+#if defined(__linux__) && defined(SOCK_CLOEXEC)
+            const int client_fd = ::accept4(lease.fd, nullptr, nullptr, SOCK_CLOEXEC);
+#else
             const int client_fd = ::accept(lease.fd, nullptr, nullptr);
+#endif
             if (client_fd < 0) {
                 if (errno == EINTR)
                     continue;
                 return nullptr;
             }
+            set_cloexec(client_fd);
 #ifdef SO_NOSIGPIPE
             int one = 1;
             ::setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -278,8 +301,11 @@ class PosixUnixListener final : public IpcListener {
         int to_close = -1;
         {
             std::lock_guard lock(io_mutex_);
-            if (active_ops_ > 0 && --active_ops_ == 0) {
-                to_close = std::exchange(fd_, -1);
+            if (active_ops_ > 0) {
+                --active_ops_;
+                if (active_ops_ == 0) {
+                    to_close = std::exchange(fd_, -1);
+                }
             }
         }
         if (to_close >= 0) {

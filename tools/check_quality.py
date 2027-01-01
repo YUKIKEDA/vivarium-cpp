@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""vivarium-cpp の品質ゲート（clang-format・Doxygen・API 網羅性・cpp compile・Sphinx）を実行します。"""
+"""vivarium-cpp の品質ゲート（format・Doxygen・網羅性・compile・Sphinx）を実行します。"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ def find_tool(name: str, extra_candidates: list[Path]) -> str | None:
 
 
 def find_doxygen() -> str:
-    """doxygen 実行ファイルのパスを返します。"""
+    """Doxygen 実行ファイルのパスを返します。"""
     candidates = [
         Path(r"C:\Program Files\doxygen\bin\doxygen.exe"),
         Path("/usr/bin/doxygen"),
@@ -48,15 +49,54 @@ def find_clang_format() -> str | None:
     """clang-format 実行ファイルのパスを返します。"""
     candidates = [
         Path(
-            r"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin\clang-format.exe"
+            r"C:\Program Files\Microsoft Visual Studio\18\Community"
+            r"\VC\Tools\Llvm\x64\bin\clang-format.exe"
         ),
         Path(
-            r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-format.exe"
+            r"C:\Program Files\Microsoft Visual Studio\2022\Community"
+            r"\VC\Tools\Llvm\x64\bin\clang-format.exe"
         ),
         Path("/usr/bin/clang-format"),
         Path("/opt/homebrew/bin/clang-format"),
     ]
     return find_tool("clang-format", candidates)
+
+
+def find_clang_tidy() -> str | None:
+    """Clang-Tidy 実行ファイルのパスを返します。"""
+    candidates = [
+        Path(
+            r"C:\Program Files\Microsoft Visual Studio\18\Community"
+            r"\VC\Tools\Llvm\x64\bin\clang-tidy.exe"
+        ),
+        Path("/usr/bin/clang-tidy"),
+        Path("/opt/homebrew/opt/llvm/bin/clang-tidy"),
+    ]
+    return find_tool("clang-tidy", candidates)
+
+
+def check_clang_tidy(build_dir: Path) -> None:
+    """Compile database に含まれる src/ ファイルに対して clang-tidy 静的解析を実行します。"""
+    ct = find_clang_tidy()
+    if not ct:
+        raise SystemExit("ERROR: clang-tidy が見つかりません。")
+    cc_path = build_dir / "compile_commands.json"
+    if not cc_path.is_file():
+        raise SystemExit(f"ERROR: compile_commands.json がありません: {build_dir}")
+    src_root = (ROOT / "src").resolve()
+    entries = json.loads(cc_path.read_text(encoding="utf-8"))
+    cpp_files_set: set[Path] = set()
+    for entry in entries:
+        file_str = entry.get("file")
+        if not isinstance(file_str, str):
+            continue
+        resolved = Path(file_str).resolve()
+        if resolved.is_file() and resolved.is_relative_to(src_root) and resolved.suffix == ".cpp":
+            cpp_files_set.add(resolved)
+    cpp_files = [str(p) for p in sorted(cpp_files_set)]
+    if not cpp_files:
+        return
+    run_step("clang-tidy", [ct, "-p", str(build_dir), "--quiet", *cpp_files])
 
 
 def run_step(name: str, cmd: list[str], cwd: Path = ROOT) -> None:
@@ -136,7 +176,9 @@ def check_reference_coverage() -> None:
     """公開シンボルすべてが docs/reference/cpp-*.md に記載されていることを確認します。"""
     symbols = extract_public_symbols()
     ref_dir = DOCS_DIR / "reference"
-    corpus = "\n".join(p.read_text(encoding="utf-8") for p in sorted(ref_dir.glob(REFERENCE_CPP_GLOB)))
+    corpus = "\n".join(
+        p.read_text(encoding="utf-8") for p in sorted(ref_dir.glob(REFERENCE_CPP_GLOB))
+    )
     missing = sorted(sym for sym in symbols if re.search(rf"\b{re.escape(sym)}\b", corpus) is None)
     print(f"==> [api-coverage] checked {len(symbols)} public symbols from Doxygen XML")
     if missing:
@@ -197,7 +239,8 @@ def check_cpp_compile_snippets(build_dir: Path) -> None:
                 )
             if os.name == "nt":
                 cmake_lines.append(
-                    f"target_compile_definitions({obj_name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)"
+                    f"target_compile_definitions({obj_name} PRIVATE "
+                    "NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)"
                 )
                 cmake_lines.append(
                     f"target_compile_options({obj_name} PRIVATE /W4 /WX /utf-8 /permissive-)"
@@ -210,7 +253,14 @@ def check_cpp_compile_snippets(build_dir: Path) -> None:
         (tmp_path / "CMakeLists.txt").write_text("\n".join(cmake_lines) + "\n", encoding="utf-8")
         snip_build = tmp_path / "build"
         generator = "Ninja" if shutil.which("ninja") else None
-        cfg_cmd = ["cmake", "-S", str(tmp_path), "-B", str(snip_build), "-DCMAKE_BUILD_TYPE=Release"]
+        cfg_cmd = [
+            "cmake",
+            "-S",
+            str(tmp_path),
+            "-B",
+            str(snip_build),
+            "-DCMAKE_BUILD_TYPE=Release",
+        ]
         if generator:
             cfg_cmd.extend(["-G", generator])
         run_step("cpp-compile configure", cfg_cmd)
@@ -241,12 +291,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="vivarium-cpp quality checks")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--check-format", action="store_true")
+    parser.add_argument("--check-clang-tidy", action="store_true")
     parser.add_argument("--skip-snippets", action="store_true")
     parser.add_argument("--skip-sphinx", action="store_true")
     args = parser.parse_args()
 
     if args.check_format:
         check_clang_format()
+    if args.check_clang_tidy:
+        check_clang_tidy(args.build_dir.resolve())
     run_doxygen()
     check_reference_coverage()
     if not args.skip_snippets:

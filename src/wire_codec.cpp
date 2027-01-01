@@ -73,9 +73,8 @@ bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_s
                 out_error = "LSP ヘッダーが上限を超えました。";
                 return false;
             }
-            const std::string header(buffer.data(), sep);
-            buffer.erase(0, sep + 4);
-            const std::string_view header_sv(header);
+            const std::size_t body_start = sep + 4;
+            const std::string_view header_sv(buffer.data(), sep);
 
             std::optional<std::size_t> content_length;
             std::size_t pos = 0;
@@ -113,20 +112,24 @@ bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_s
                 return false;
             }
             const std::size_t target = *content_length;
-            std::string chunk;
-            while (buffer.size() < target) {
-                const std::size_t want = std::min(
-                    std::max<std::size_t>(65536, target - buffer.size()), std::size_t{1024 * 1024});
-                chunk.resize(want);
-                const std::size_t n = read_some(chunk.data(), want);
+            out_body.resize(target);
+            const std::size_t avail = buffer.size() - body_start;
+            const std::size_t copied = std::min(avail, target);
+            if (copied > 0) {
+                std::memcpy(out_body.data(), buffer.data() + body_start, copied);
+            }
+            buffer.erase(0, body_start + copied);
+            // 残りの本文は中間バッファを介さず out_body へ直接読み込む。
+            std::size_t filled = copied;
+            while (filled < target) {
+                const std::size_t want = std::min(target - filled, std::size_t{1024} * 1024);
+                const std::size_t n = read_some(out_body.data() + filled, want);
                 if (n == 0) {
                     out_error = "フレーム本文受信中に接続が切断されました。";
                     return false;
                 }
-                buffer.append(chunk.data(), n);
+                filled += n;
             }
-            out_body = buffer.substr(0, target);
-            buffer.erase(0, target);
             return true;
         }
 
@@ -245,8 +248,13 @@ bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_par
     // キー順序に依存せず id を先に回収し、全フィールドの検証エラーへ正しい id を返す。
     bool invalid_id = false;
     const auto id_it = doc.find("id");
-    if (id_it != doc.end() && !id_it->is_null()) {
-        if (id_it->is_string() || id_it->is_number_integer() || id_it->is_number_unsigned()) {
+    if (id_it != doc.end()) {
+        if (id_it->is_null()) {
+            // JSON-RPC 2.0 では明示的な "id": null は通知ではなくリクエスト扱いとする。
+            out_parsed.wire_id = nlohmann::json(nullptr);
+            out_parsed.wire_id_key = "null";
+        } else if (id_it->is_string() || id_it->is_number_integer() ||
+                   id_it->is_number_unsigned()) {
             out_parsed.wire_id = *id_it;
             out_parsed.wire_id_key = id_it->dump();
         } else {
@@ -262,12 +270,10 @@ bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_par
     const nlohmann::json rescued_id = out_parsed.wire_id.value_or(nlohmann::json(nullptr));
 
     const auto ver_it = doc.find("jsonrpc");
-    if (ver_it != doc.end()) {
-        if (!ver_it->is_string() || ver_it->get<std::string>() != "2.0") {
-            out_error_id = rescued_id;
-            out_error_msg = "jsonrpc バージョンは '2.0' である必要があります。";
-            return false;
-        }
+    if (ver_it == doc.end() || !ver_it->is_string() || ver_it->get<std::string>() != "2.0") {
+        out_error_id = rescued_id;
+        out_error_msg = "jsonrpc バージョンは '2.0' である必要があります。";
+        return false;
     }
 
     const auto method_it = doc.find("method");

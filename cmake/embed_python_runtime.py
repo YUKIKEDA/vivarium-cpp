@@ -44,7 +44,9 @@ def main() -> int:
         lines.append(f"inline constexpr char {symbol}Data[] = {{")
         lines.append(_format_byte_array(raw))
         lines.append("};")
-        lines.append(f"inline constexpr std::string_view {symbol}({symbol}Data, sizeof({symbol}Data));")
+        lines.append(
+            f"inline constexpr std::string_view {symbol}({symbol}Data, sizeof({symbol}Data));"
+        )
         lines.append("")
     lines.append("}  // namespace vivarium::internal::runtime_templates")
     lines.append("")

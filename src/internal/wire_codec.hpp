@@ -5,6 +5,7 @@
 #pragma once
 
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,7 +41,7 @@ struct ParsedSessionFrame {
  * @param body UTF-8 JSON 本文。
  * @return 送信可能なフレーミング済みバイト文字列。
  */
-[[nodiscard]] std::string encode_lsp_frame(std::string_view body);
+[[nodiscard]] VIVARIUM_API std::string encode_lsp_frame(std::string_view body);
 
 /**
  * @brief ストリーム読み取りコールバックから 1 フレームの JSON 本文を読み出します。
@@ -52,9 +53,9 @@ struct ParsedSessionFrame {
  * @return フレーム取得時 `true`、正常 EOF 時 `false`（`out_error` 空）、エラー時
  * `false`（`out_error` 非空）。
  */
-bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_some,
-                    std::string& buffer, std::size_t max_frame_bytes, std::string& out_body,
-                    std::string& out_error);
+VIVARIUM_API bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_some,
+                                 std::string& buffer, std::size_t max_frame_bytes,
+                                 std::string& out_body, std::string& out_error);
 
 /**
  * @brief 認証済み JSON-RPC 2.0 フレームをキー順序非依存で厳密検証・解析します。
@@ -66,16 +67,16 @@ bool read_lsp_frame(const std::function<std::size_t(char*, std::size_t)>& read_s
  * @param out_error_msg 失敗時のメッセージ。
  * @return 有効なフレームなら `true`。
  */
-bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_parsed,
-                             ErrorCode& out_error_code, nlohmann::json& out_error_id,
-                             std::string& out_error_msg);
+VIVARIUM_API bool try_parse_session_frame(std::string_view frame, ParsedSessionFrame& out_parsed,
+                                          ErrorCode& out_error_code, nlohmann::json& out_error_id,
+                                          std::string& out_error_msg);
 
 /**
  * @brief 不正 JSON 文字列からルート直下の `"id"` トークンのみを救出します。
  * @param raw 不正 JSON 本文。
  * @return 救出された JSON `id`（失敗時は `null`）。
  */
-[[nodiscard]] nlohmann::json try_extract_raw_json_id(std::string_view raw);
+[[nodiscard]] VIVARIUM_API nlohmann::json try_extract_raw_json_id(std::string_view raw);
 
 /**
  * @brief JSON-RPC 成功応答フレームを構築します。

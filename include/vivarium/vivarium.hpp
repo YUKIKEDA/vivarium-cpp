@@ -7,6 +7,7 @@
 #include "vivarium/context.hpp"
 #include "vivarium/contract.hpp"
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 #include "vivarium/host.hpp"
 #include "vivarium/host_options.hpp"
 #include "vivarium/python.hpp"

@@ -7,10 +7,14 @@ Checks: >
   modernize-use-override,
   modernize-use-using,
   -bugprone-easily-swappable-parameters,
+  -bugprone-empty-catch,
+  -bugprone-exception-escape,
   -bugprone-narrowing-conversions,
+  -bugprone-throwing-static-initialization,
   -bugprone-unchecked-optional-access,
+  -performance-inefficient-string-concatenation,
   -performance-no-int-to-ptr,
   -readability-identifier-naming.*
-WarningsAsErrors: ''
+WarningsAsErrors: '*'
 HeaderFilterRegex: '^(include|src)/'
 FormatStyle: file

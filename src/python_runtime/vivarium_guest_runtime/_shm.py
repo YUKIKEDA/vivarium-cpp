@@ -27,7 +27,7 @@ _DTYPE_INFO: dict[str, tuple[int, str, str, int, int]] = {
     "u32": (4, "I", "<u4", 1, 32),
     "u64": (8, "Q", "<u8", 1, 64),
     "f16": (2, "e", "<f2", 2, 16),
-    "bf16": (2, "H", "<u2", 4, 16),
+    "bf16": (2, "H", "", 4, 16),
     "f32": (4, "f", "<f4", 2, 32),
     "f64": (8, "d", "<f8", 2, 64),
 }
@@ -310,6 +310,8 @@ def _validate_blob_ref(ref: BlobRef) -> None:
     """
     if ref.offset_bytes < 0 or ref.byte_length < 0:
         raise VivariumSharedMemoryError(-32005, "BlobRef の境界値が不正です。")
+    if ref.byte_length == 0 and ref.map_kind == "empty":
+        return
     if ref.map_kind == "win_named":
         if sys.platform != "win32":
             raise VivariumSharedMemoryError(-32005, "win_named は Windows 専用です。")
@@ -331,6 +333,12 @@ def _validate_tensor_ref(ref: TensorRef) -> int:
         raise VivariumSharedMemoryError(-32005, f"未対応の dtype: '{ref.dtype}'")
     itemsize = info[0]
     _validate_blob_ref(ref.blob)
+    if itemsize > 1 and ref.blob.offset_bytes % itemsize != 0:
+        raise VivariumSharedMemoryError(
+            -32005,
+            f"テンソルの offset_bytes ({ref.blob.offset_bytes}) が"
+            f"要素サイズ ({itemsize}) に整列していません。",
+        )
     if len(ref.byte_strides) != len(ref.shape):
         raise VivariumSharedMemoryError(
             -32005,
@@ -571,6 +579,12 @@ class SharedTensor:
             raise VivariumSharedMemoryError(-32005, "SharedTensor は既に閉じられています。")
         _validate_tensor_ref(self.ref)
         _itemsize, _fmt, typestr, _dl_code, _dl_bits = _DTYPE_INFO[self.ref.dtype]
+        if not typestr:
+            raise VivariumSharedMemoryError(
+                -32005,
+                f"dtype '{self.ref.dtype}' は標準 NumPy __array_interface__ に"
+                "直接変換できません。__dlpack__ を使用してください。",
+            )
         return {
             "version": 3,
             "shape": tuple(self.ref.shape),
@@ -671,6 +685,12 @@ class SharedTensor:
             raise VivariumSharedMemoryError(-32005, "SharedTensor は既に閉じられています。")
         itemsize = _validate_tensor_ref(self.ref)
         _itemsize, _fmt, typestr, _dl_code, _dl_bits = _DTYPE_INFO[self.ref.dtype]
+        if not typestr:
+            raise VivariumSharedMemoryError(
+                -32005,
+                f"dtype '{self.ref.dtype}' は標準 NumPy ndarray に"
+                "直接変換できません。__dlpack__ を使用してください。",
+            )
         mv = self._blob.as_memoryview()
         arr = np.frombuffer(mv, dtype=np.dtype(typestr), count=len(mv) // itemsize)
         return np.lib.stride_tricks.as_strided(

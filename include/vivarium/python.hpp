@@ -5,6 +5,7 @@
 #pragma once
 
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -98,13 +99,13 @@ struct PythonBundleOptions {
  * @brief 内蔵マニフェスト全 16 エントリ（CPython 3.14.11 / 3.15.3）を取得します。
  * @return エントリ一覧参照。
  */
-[[nodiscard]] const std::vector<PythonBundleEntry>& python_bundle_manifest();
+[[nodiscard]] VIVARIUM_API const std::vector<PythonBundleEntry>& python_bundle_manifest();
 
 /**
  * @brief 現在の実行ホストに対応する RID（`win-x64`, `linux-x64`, `osx-arm64` 等）を返します。
  * @return RID 文字列。
  */
-[[nodiscard]] std::string detect_host_rid();
+[[nodiscard]] VIVARIUM_API std::string detect_host_rid();
 
 /**
  * @brief 条件に一致する内蔵マニフェストエントリを検索します。
@@ -113,7 +114,7 @@ struct PythonBundleOptions {
  * @param rid ターゲット RID。
  * @return 一致したエントリ、または @ref vivarium::Error 。
  */
-[[nodiscard]] std::expected<PythonBundleEntry, Error>
+[[nodiscard]] VIVARIUM_API std::expected<PythonBundleEntry, Error>
 find_python_bundle_entry(const std::string& version, PythonDistribution distribution,
                          const std::string& rid);
 
@@ -124,7 +125,7 @@ find_python_bundle_entry(const std::string& version, PythonDistribution distribu
  * @param app_base_dir 任意の同梱探索起点ディレクトリ。
  * @return 解決結果 @ref PythonResolution 、または @ref vivarium::Error 。
  */
-[[nodiscard]] std::expected<PythonResolution, Error>
+[[nodiscard]] VIVARIUM_API std::expected<PythonResolution, Error>
 resolve_python(const std::string& explicit_executable = {}, const std::string& app_base_dir = {});
 
 /**
@@ -132,7 +133,7 @@ resolve_python(const std::string& explicit_executable = {}, const std::string& a
  * @param options バンドル構築オプション。
  * @return 配置済み Python 実行ファイルパス、または @ref vivarium::Error 。
  */
-[[nodiscard]] std::expected<std::string, Error>
+[[nodiscard]] VIVARIUM_API std::expected<std::string, Error>
 ensure_python_bundle(const PythonBundleOptions& options);
 
 /**
@@ -143,7 +144,7 @@ ensure_python_bundle(const PythonBundleOptions& options);
  * @param max_extracted_bytes 展開後最大合計バイト数。
  * @return 成功時 empty `expected`、失敗時 @ref vivarium::Error 。
  */
-[[nodiscard]] std::expected<void, Error>
+[[nodiscard]] VIVARIUM_API std::expected<void, Error>
 extract_archive_safe(const std::string& archive_path, const std::string& destination_dir,
                      std::uint64_t max_extracted_bytes = 2ULL * 1024ULL * 1024ULL * 1024ULL);
 
@@ -152,6 +153,7 @@ extract_archive_safe(const std::string& archive_path, const std::string& destina
  * @param file_path 対象ファイルパス。
  * @return SHA-256 hex 文字列、または @ref vivarium::Error 。
  */
-[[nodiscard]] std::expected<std::string, Error> compute_file_sha256(const std::string& file_path);
+[[nodiscard]] VIVARIUM_API std::expected<std::string, Error>
+compute_file_sha256(const std::string& file_path);
 
 } // namespace vivarium

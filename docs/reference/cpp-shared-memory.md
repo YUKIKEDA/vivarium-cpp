@@ -11,7 +11,17 @@
 ```{doxygenenum} vivarium::DType
 ```
 
-- `DTypeOf` — C++ 数値型（`float`、`double`、`int8_t`〜`uint64_t`、`bool`）から `DType` を導出する特性テンプレートです。
+### Float16 / BFloat16
+
+```{doxygenstruct} vivarium::Float16
+:members:
+```
+
+```{doxygenstruct} vivarium::BFloat16
+:members:
+```
+
+- `DTypeOf` — C++ 数値型（`Float16`、`BFloat16`、`float`、`double`、`int8_t`〜`uint64_t`、`bool`）から `DType` を導出する特性テンプレートです。
 - `dtype_wire_name(DType dtype)` — `"f32"` などのワイヤ名を返します。
 - `parse_dtype(std::string_view name)` — ワイヤ名から `DType` を解析します。
 - `dtype_byte_size(DType dtype)` — 1 要素あたりのバイト数を返します。

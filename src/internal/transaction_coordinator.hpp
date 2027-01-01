@@ -7,6 +7,7 @@
 #include "internal/execution_gate.hpp"
 #include "vivarium/context.hpp"
 #include "vivarium/contract.hpp"
+#include "vivarium/export.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -63,19 +64,22 @@ class TransactionCoordinator {
      * @param lease_releaser リース解放関数。
      * @param ui_runner UI スレッド実行関数（任意）。
      */
-    TransactionCoordinator(ExecutionGate& gate, TransactionHandler* handler,
-                           std::chrono::milliseconds idle_timeout, std::size_t max_batch_commands,
-                           bool allow_interactive_transactions, bool include_exception_details,
-                           MethodLookup method_lookup, MethodInvoker invoker,
-                           LeaseReleaser lease_releaser, TxScheduler ui_runner);
+    VIVARIUM_API TransactionCoordinator(ExecutionGate& gate, TransactionHandler* handler,
+                                        std::chrono::milliseconds idle_timeout,
+                                        std::size_t max_batch_commands,
+                                        bool allow_interactive_transactions,
+                                        bool include_exception_details, MethodLookup method_lookup,
+                                        MethodInvoker invoker, LeaseReleaser lease_releaser,
+                                        TxScheduler ui_runner);
 
-    ~TransactionCoordinator();
+    VIVARIUM_API ~TransactionCoordinator();
 
     /**
      * @brief アクティブな対話型トランザクション ID とリーストラッカーを取得します。
      * @return `(active_tx_id, tracker_ptr)`。
      */
-    [[nodiscard]] std::pair<std::uint64_t, TransactionLeaseTracker*> active_context() const;
+    [[nodiscard]] VIVARIUM_API std::pair<std::uint64_t, TransactionLeaseTracker*>
+    active_context() const;
 
     /**
      * @brief 終了済み・タイムアウト済み対話型トランザクションへの後続要求を拒否します。
@@ -83,8 +87,9 @@ class TransactionCoordinator {
      * @param state セッション Tx 状態。
      * @param req_tx_id 要求に含まれる `txId`（任意）。
      */
-    void ensure_no_stale_interactive_tx(std::uint64_t session_id, SessionTxState& state,
-                                        std::optional<std::uint64_t> req_tx_id);
+    VIVARIUM_API void ensure_no_stale_interactive_tx(std::uint64_t session_id,
+                                                     SessionTxState& state,
+                                                     std::optional<std::uint64_t> req_tx_id);
 
     /**
      * @brief 複数コマンドを単一バッチトランザクションで原子実行します。
@@ -94,8 +99,9 @@ class TransactionCoordinator {
      * @param stop_token キャンセルトークン。
      * @return `{"txId": ..., "results": [...]}` JSON。
      */
-    nlohmann::json handle_batch(std::uint64_t session_id, std::uint64_t req_id,
-                                const nlohmann::json& params, std::stop_token stop_token);
+    VIVARIUM_API nlohmann::json handle_batch(std::uint64_t session_id, std::uint64_t req_id,
+                                             const nlohmann::json& params,
+                                             const std::stop_token& stop_token);
 
     /**
      * @brief 対話型トランザクションを開始します（`allow_interactive_transactions == false` 時は
@@ -105,8 +111,8 @@ class TransactionCoordinator {
      * @param params パラメータ JSON。
      * @return `{"txId": ...}` JSON。
      */
-    nlohmann::json handle_tx_begin(std::uint64_t session_id, SessionTxState& state,
-                                   const nlohmann::json& params);
+    VIVARIUM_API nlohmann::json handle_tx_begin(std::uint64_t session_id, SessionTxState& state,
+                                                const nlohmann::json& params);
 
     /**
      * @brief 対話型トランザクションをコミットします（失敗時は自動ロールバック）。
@@ -115,8 +121,8 @@ class TransactionCoordinator {
      * @param req_tx_id 要求に含まれる `txId`。
      * @return `{"txId": ..., "committed": true}` JSON。
      */
-    nlohmann::json handle_tx_commit(std::uint64_t session_id, SessionTxState& state,
-                                    std::optional<std::uint64_t> req_tx_id);
+    VIVARIUM_API nlohmann::json handle_tx_commit(std::uint64_t session_id, SessionTxState& state,
+                                                 std::optional<std::uint64_t> req_tx_id);
 
     /**
      * @brief 対話型トランザクションをロールバックします。
@@ -125,33 +131,35 @@ class TransactionCoordinator {
      * @param req_tx_id 要求に含まれる `txId`。
      * @return `{"txId": ..., "rolledBack": true}` JSON。
      */
-    nlohmann::json handle_tx_rollback(std::uint64_t session_id, SessionTxState& state,
-                                      std::optional<std::uint64_t> req_tx_id);
+    VIVARIUM_API nlohmann::json handle_tx_rollback(std::uint64_t session_id, SessionTxState& state,
+                                                   std::optional<std::uint64_t> req_tx_id);
 
     /**
      * @brief ゲート取得直後に単調増加クロックで期限超過を確定ロールバックします。
      * @param lookup_state セッション ID から @ref SessionTxState を得る関数。
      */
-    void
+    VIVARIUM_API void
     rollback_expired_on_gate(const std::function<SessionTxState*(std::uint64_t)>& lookup_state);
 
     /**
-     * @brief 所有セッションのリクエスト実行中はアイドル期限を一時停止します。
+     * @brief 所有セッションのリクエスト実行中はアイドル期限を一時停止します（ネスト対応）。
      * @param session_id セッション ID。
+     * @return 一時停止したトランザクション ID（対象外時は 0）。
      */
-    void pause_timer_if_owner(std::uint64_t session_id);
+    [[nodiscard]] VIVARIUM_API std::uint64_t pause_timer_if_owner(std::uint64_t session_id);
 
     /**
-     * @brief 所有セッションのリクエスト完了後にアイドル期限を再開します。
+     * @brief 所有セッションの全リクエスト完了後にアイドル期限を再開します。
      * @param session_id セッション ID。
+     * @param paused_tx_id @ref pause_timer_if_owner の戻り値。
      */
-    void resume_timer_if_owner(std::uint64_t session_id);
+    VIVARIUM_API void resume_timer_if_owner(std::uint64_t session_id, std::uint64_t paused_tx_id);
 
     /**
      * @brief 所有セッションの制御系 SHM 操作中にアイドル期限を延長します。
      * @param session_id セッション ID。
      */
-    void touch_timer_if_owner(std::uint64_t session_id);
+    VIVARIUM_API void touch_timer_if_owner(std::uint64_t session_id);
 
     /**
      * @brief 所有セッション切断時などに強制ロールバックを行います。
@@ -160,13 +168,18 @@ class TransactionCoordinator {
      * @param mark_timed_out タイムアウトフラグを立てるか。
      * @param state セッション状態（任意）。
      */
-    void force_rollback(std::uint64_t session_id, std::uint64_t tx_id, bool mark_timed_out,
-                        SessionTxState* state);
+    VIVARIUM_API void force_rollback(std::uint64_t session_id, std::uint64_t tx_id,
+                                     bool mark_timed_out, SessionTxState* state);
 
     /**
      * @brief 監視タイマーを停止します。
      */
-    void disarm_timer();
+    VIVARIUM_API void disarm_timer();
+
+    /**
+     * @brief 監視スレッドを停止し、実行中コールバックの完了まで待機します（冪等）。
+     */
+    VIVARIUM_API void shutdown() noexcept;
 
   private:
     void run_tx_callback(std::function<void()> fn);
@@ -191,7 +204,7 @@ class TransactionCoordinator {
     std::uint64_t timer_tx_id_ = 0;
     std::chrono::steady_clock::time_point deadline_{};
     bool has_deadline_ = false;
-    bool timer_paused_ = false;
+    std::size_t active_owner_requests_ = 0;
     std::shared_ptr<TransactionLeaseTracker> active_lease_tracker_;
     std::function<void(std::uint64_t)> on_timeout_callback_;
     std::thread watchdog_thread_;
@@ -201,7 +214,7 @@ class TransactionCoordinator {
      * @brief タイムアウト発火時にセッションへマークを付けるためのコールバックを設定します。
      * @param cb セッション ID を受け取るコールバック。
      */
-    void set_on_timeout_callback(std::function<void(std::uint64_t)> cb);
+    VIVARIUM_API void set_on_timeout_callback(std::function<void(std::uint64_t)> cb);
 };
 
 } // namespace vivarium::internal

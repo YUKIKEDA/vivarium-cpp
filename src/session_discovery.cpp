@@ -238,7 +238,11 @@ std::string write_session_file(const std::string& base_dir, const std::string& a
     std::filesystem::rename(utf8_to_path(tmp_path), utf8_to_path(final_path));
 #else
     // POSIX では最初から 0600 で一時ファイルを作成し、トークン露出窓を排除する。
-    const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    open_flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(tmp_path.c_str(), open_flags, 0600);
     if (fd < 0) {
         return {};
     }

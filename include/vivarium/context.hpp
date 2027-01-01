@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
 #include "vivarium/shared_memory.hpp"
 
 #include <chrono>
@@ -294,13 +295,13 @@ class UiTaskQueue {
      * @param fn UI スレッドで実行する処理。
      * @throws RpcException キューが @ref close 済みまたは閉鎖された場合。
      */
-    void invoke_sync(std::function<void()> fn);
+    VIVARIUM_API void invoke_sync(std::function<void()> fn);
 
     /**
      * @brief タスクをキューへ投入し、完了を待たずに戻ります。
      * @param fn UI スレッドで実行する処理。
      */
-    void post(std::function<void()> fn);
+    VIVARIUM_API void post(std::function<void()> fn);
 
     /**
      * @brief 取消コールバック付きでタスクをキューへ投入します（内部・ホスト統合用）。
@@ -308,31 +309,31 @@ class UiTaskQueue {
      * @param on_cancel @ref close 時に未実行タスクへ呼び出す取消処理。
      * @return キューへ登録できた場合 `true`、既に閉鎖済みの場合 `false`。
      */
-    bool post_cancellable(std::function<void()> fn, std::function<void()> on_cancel);
+    VIVARIUM_API bool post_cancellable(std::function<void()> fn, std::function<void()> on_cancel);
 
     /**
      * @brief 現在キューに積まれているタスクをすべて UI スレッド上で実行します。
      * @param max_tasks 1 回の呼び出しで処理する最大件数（0 は無制限）。
      * @return 実行したタスク件数。
      */
-    std::size_t drain(std::size_t max_tasks = 0);
+    VIVARIUM_API std::size_t drain(std::size_t max_tasks = 0);
 
     /**
      * @brief キューを閉鎖し、待機中の @ref invoke_sync を即座に例外解除します（冪等）。
      */
-    void close() noexcept;
+    VIVARIUM_API void close() noexcept;
 
     /**
      * @brief キューが既に閉鎖されているかどうかを返します。
      * @return 閉鎖済みなら `true`。
      */
-    [[nodiscard]] bool is_closed() const noexcept;
+    [[nodiscard]] VIVARIUM_API bool is_closed() const noexcept;
 
     /**
      * @brief 現在キュー内で待機しているタスク件数を返します。
      * @return 待機タスク数。
      */
-    [[nodiscard]] std::size_t pending_count() const;
+    [[nodiscard]] VIVARIUM_API std::size_t pending_count() const;
 
   private:
     /// @brief 実行本体と閉鎖時取消処理を束ねたキュー項目。

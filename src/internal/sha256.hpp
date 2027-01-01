@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -17,20 +19,20 @@ namespace vivarium::internal {
 class Sha256 {
   public:
     /// @brief 初期ハッシュ状態で計算器を初期化します。
-    Sha256();
+    VIVARIUM_API Sha256();
 
     /**
      * @brief 入力バイト列をハッシュへ取り込みます。
      * @param data 入力先頭ポインタ。
      * @param len 入力バイト長。
      */
-    void update(const std::uint8_t* data, std::size_t len);
+    VIVARIUM_API void update(const std::uint8_t* data, std::size_t len);
 
     /**
      * @brief 最終ダイジェストを小文字 64 文字 hex で返します。
      * @return SHA-256 hex 文字列。
      */
-    [[nodiscard]] std::string finish_hex();
+    [[nodiscard]] VIVARIUM_API std::string finish_hex();
 
   private:
     void transform(const std::uint8_t block[64]);
@@ -47,7 +49,8 @@ class Sha256 {
  * @param b 文字列 B。
  * @return 内容が完全一致する場合 `true`。
  */
-[[nodiscard]] bool constant_time_equals(std::string_view a, std::string_view b) noexcept;
+[[nodiscard]] VIVARIUM_API bool constant_time_equals(std::string_view a,
+                                                     std::string_view b) noexcept;
 
 /**
  * @brief 暗号学的に安全な乱数バイト列を小文字 hex 文字列として生成します。

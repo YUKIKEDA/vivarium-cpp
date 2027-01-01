@@ -18,7 +18,7 @@
 - `transaction(label: str, *, interactive: bool = False)` — コンテキストマネージャを返します（同期 `with` / 非同期 `async with`）。
   既定の `interactive=False` はバッチトランザクション、`interactive=True` はホストが Opt-in している場合のみ許可される実験的対話型トランザクションです。
 - `open_blob(ref: BlobRef) -> SharedBlob` / `open_tensor(ref: TensorRef) -> SharedTensor` — 共有メモリビューを開きます。
-- `alloc_blob(byte_length: int, *, read_only: bool = False) -> BlobRef` / `alloc_tensor(dtype: str, shape: list[int], *, read_only: bool = False) -> TensorRef` — セッション所有リースを確保します。
+- `alloc_blob(byte_length: int, *, read_only: bool = False) -> SharedBlob` / `alloc_tensor(shape: list[int] | tuple[int, ...], dtype: str = "f32", *, read_only: bool = False) -> SharedTensor` — セッション所有リースを確保し、開いたビューを返します。
 - `add_event_listener(callback: EventCallback) -> Callable[[], None]` — ブロードキャストイベント購読を登録し、解除関数を返します。
 - `close()` / `await aclose()` — 接続とバックグラウンド解放スレッドを停止します。
 

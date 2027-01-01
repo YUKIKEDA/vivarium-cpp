@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   cpp-cross-platform:
-    name: C++23 (${{ matrix.os }}, sanitizers=${{ matrix.sanitizers }})
+    name: C++23 (${{ matrix.os }}, asan=${{ matrix.sanitizers }}, tsan=${{ matrix.tsan }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -108,8 +108,8 @@ jobs:
           else
             ./build/vivarium_console_studio --export-sdk build/tmp_sdk
           fi
-          uvx ruff check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
-          uvx ruff format --check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
+          uvx ruff check src/python_runtime/vivarium_guest_runtime tests/python examples tools cmake docs/conf.py build/tmp_sdk
+          uvx ruff format --check src/python_runtime/vivarium_guest_runtime tests/python examples tools cmake docs/conf.py build/tmp_sdk
           for plat in linux win32 darwin; do
             uvx ty check --platform "$plat" --error-on-warning --python-version 3.11 \
               --extra-search-path src/python_runtime \
@@ -122,6 +122,10 @@ jobs:
         shell: bash
         run: |
           cmake --install build --prefix build/install_prefix
+          if [ -e build/install_prefix/include/nlohmann/json.hpp ]; then
+            echo "ERROR: bundled nlohmann_json leaked into root include/nlohmann!"
+            exit 1
+          fi
           mkdir -p build/consumer_smoke
           cat > build/consumer_smoke/CMakeLists.txt <<'EOF'
           cmake_minimum_required(VERSION 3.25)
@@ -155,6 +159,17 @@ jobs:
           cmake --build build/consumer_smoke/build
           ./build/consumer_smoke/build/consumer_smoke | grep -q "CPP_CONSUMER_SMOKE_OK"
 
+      - name: Shared library (BUILD_SHARED_LIBS=ON) build and test
+        if: matrix.install_smoke
+        shell: bash
+        run: |
+          cmake -S . -B build_shared -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DVIVARIUM_WARNINGS_AS_ERRORS=ON
+          cmake --build build_shared
+          ctest --test-dir build_shared --output-on-failure -j 4
+
   docs-and-quality:
     name: Docs, Doxygen, API coverage, Format
     runs-on: ubuntu-latest
@@ -174,18 +189,19 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build doxygen clang-format
+          sudo apt-get install -y ninja-build doxygen clang-format clang-tidy
 
       - name: Configure and build library
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DVIVARIUM_BUILD_TESTS=OFF \
             -DVIVARIUM_BUILD_EXAMPLES=OFF \
             -DVIVARIUM_WARNINGS_AS_ERRORS=ON
           cmake --build build
 
-      - name: Run quality checks (clang-format, Doxygen, coverage, cpp compile, Sphinx)
+      - name: Run quality checks (clang-format, clang-tidy, Doxygen, coverage, cpp compile, Sphinx)
         run: |
           uv run --with sphinx --with breathe --with furo --with myst-parser \
-            python tools/check_quality.py --build-dir build --check-format
+            python tools/check_quality.py --build-dir build --check-format --check-clang-tidy
