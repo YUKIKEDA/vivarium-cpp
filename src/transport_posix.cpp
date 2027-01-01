@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace vivarium::internal {
@@ -28,16 +29,16 @@ namespace {
 
 class PosixUnixConnection final : public IpcConnection {
   public:
-    explicit PosixUnixConnection(int fd) : fd_(fd) {}
+    explicit PosixUnixConnection(int fd) : fd_(fd), active_ops_(fd >= 0 ? 1 : 0) {}
     ~PosixUnixConnection() override { close(); }
 
     std::size_t read_some(char* dst, std::size_t max_bytes) override {
-        const int fd = fd_.load();
-        if (fd < 0) {
+        FdLease lease(this);
+        if (lease.fd < 0) {
             return 0;
         }
         while (true) {
-            const ssize_t n = ::read(fd, dst, max_bytes);
+            const ssize_t n = ::read(lease.fd, dst, max_bytes);
             if (n > 0) {
                 return static_cast<std::size_t>(n);
             }
@@ -52,17 +53,17 @@ class PosixUnixConnection final : public IpcConnection {
     }
 
     bool write_all(const char* src, std::size_t len) override {
-        std::lock_guard lock(write_mutex_);
-        const int fd = fd_.load();
-        if (fd < 0) {
+        std::lock_guard wlock(write_mutex_);
+        FdLease lease(this);
+        if (lease.fd < 0) {
             return false;
         }
         std::size_t offset = 0;
         while (offset < len) {
 #ifdef MSG_NOSIGNAL
-            const ssize_t n = ::send(fd, src + offset, len - offset, MSG_NOSIGNAL);
+            const ssize_t n = ::send(lease.fd, src + offset, len - offset, MSG_NOSIGNAL);
 #else
-            const ssize_t n = ::send(fd, src + offset, len - offset, 0);
+            const ssize_t n = ::send(lease.fd, src + offset, len - offset, 0);
 #endif
             if (n > 0) {
                 offset += static_cast<std::size_t>(n);
@@ -77,15 +78,62 @@ class PosixUnixConnection final : public IpcConnection {
     }
 
     void close() noexcept override {
-        const int fd = fd_.exchange(-1);
+        int fd = -1;
+        {
+            std::lock_guard lock(io_mutex_);
+            if (closed_) {
+                return;
+            }
+            closed_ = true;
+            fd = fd_;
+        }
         if (fd >= 0) {
             ::shutdown(fd, SHUT_RDWR);
-            ::close(fd);
+            // 進行中の read/send が終了してから最後の参照保持者が ::close() する。
+            release_fd();
         }
     }
 
   private:
-    std::atomic<int> fd_{-1};
+    struct FdLease {
+        PosixUnixConnection* self;
+        int fd;
+        explicit FdLease(PosixUnixConnection* s) noexcept : self(s), fd(s->acquire_fd()) {}
+        FdLease(const FdLease&) = delete;
+        FdLease& operator=(const FdLease&) = delete;
+        ~FdLease() {
+            if (fd >= 0) {
+                self->release_fd();
+            }
+        }
+    };
+
+    int acquire_fd() noexcept {
+        std::lock_guard lock(io_mutex_);
+        if (closed_ || fd_ < 0) {
+            return -1;
+        }
+        ++active_ops_;
+        return fd_;
+    }
+
+    void release_fd() noexcept {
+        int to_close = -1;
+        {
+            std::lock_guard lock(io_mutex_);
+            if (active_ops_ > 0 && --active_ops_ == 0) {
+                to_close = std::exchange(fd_, -1);
+            }
+        }
+        if (to_close >= 0) {
+            ::close(to_close);
+        }
+    }
+
+    std::mutex io_mutex_;
+    int fd_ = -1;
+    std::size_t active_ops_ = 0;
+    bool closed_ = false;
     std::mutex write_mutex_;
 };
 
@@ -141,6 +189,7 @@ class PosixUnixListener final : public IpcListener {
             ::unlink(endpoint_.c_str());
             throw VivariumException("AF_UNIX listen に失敗しました。");
         }
+        active_ops_ = 1;
     }
 
     ~PosixUnixListener() override { close(); }
@@ -148,15 +197,15 @@ class PosixUnixListener final : public IpcListener {
     const std::string& endpoint() const noexcept override { return endpoint_; }
 
     std::unique_ptr<IpcConnection> accept() override {
-        const int server_fd = fd_.load();
-        if (server_fd < 0) {
-            return nullptr;
-        }
-        while (!closed_.load()) {
+        while (!is_closed()) {
+            FdLease lease(this);
+            if (lease.fd < 0) {
+                return nullptr;
+            }
             pollfd pfd{};
-            pfd.fd = server_fd;
+            pfd.fd = lease.fd;
             pfd.events = POLLIN;
-            const int pr = ::poll(&pfd, 1, 100);
+            const int pr = ::poll(&pfd, 1, 25);
             if (pr < 0) {
                 if (errno == EINTR)
                     continue;
@@ -165,7 +214,7 @@ class PosixUnixListener final : public IpcListener {
             if (pr == 0) {
                 continue;
             }
-            const int client_fd = ::accept(server_fd, nullptr, nullptr);
+            const int client_fd = ::accept(lease.fd, nullptr, nullptr);
             if (client_fd < 0) {
                 if (errno == EINTR)
                     continue;
@@ -181,22 +230,69 @@ class PosixUnixListener final : public IpcListener {
     }
 
     void close() noexcept override {
-        if (closed_.exchange(true)) {
-            return;
+        int fd = -1;
+        {
+            std::lock_guard lock(io_mutex_);
+            if (closed_) {
+                return;
+            }
+            closed_ = true;
+            fd = fd_;
         }
-        const int fd = fd_.exchange(-1);
         if (fd >= 0) {
             ::shutdown(fd, SHUT_RDWR);
-            ::close(fd);
+            ::unlink(endpoint_.c_str());
+            release_fd();
         }
-        ::unlink(endpoint_.c_str());
     }
 
   private:
+    struct FdLease {
+        PosixUnixListener* self;
+        int fd;
+        explicit FdLease(PosixUnixListener* s) noexcept : self(s), fd(s->acquire_fd()) {}
+        FdLease(const FdLease&) = delete;
+        FdLease& operator=(const FdLease&) = delete;
+        ~FdLease() {
+            if (fd >= 0) {
+                self->release_fd();
+            }
+        }
+    };
+
+    bool is_closed() const noexcept {
+        std::lock_guard lock(io_mutex_);
+        return closed_;
+    }
+
+    int acquire_fd() noexcept {
+        std::lock_guard lock(io_mutex_);
+        if (closed_ || fd_ < 0) {
+            return -1;
+        }
+        ++active_ops_;
+        return fd_;
+    }
+
+    void release_fd() noexcept {
+        int to_close = -1;
+        {
+            std::lock_guard lock(io_mutex_);
+            if (active_ops_ > 0 && --active_ops_ == 0) {
+                to_close = std::exchange(fd_, -1);
+            }
+        }
+        if (to_close >= 0) {
+            ::close(to_close);
+        }
+    }
+
     std::string endpoint_;
     bool auto_owned_ = false;
-    std::atomic<int> fd_{-1};
-    std::atomic<bool> closed_{false};
+    mutable std::mutex io_mutex_;
+    int fd_ = -1;
+    std::size_t active_ops_ = 0;
+    bool closed_ = false;
 };
 
 } // namespace

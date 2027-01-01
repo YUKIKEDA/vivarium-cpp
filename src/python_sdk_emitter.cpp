@@ -167,6 +167,18 @@ bool type_ref_uses(const TypeRef& ref, TypeKind target) {
     return false;
 }
 
+void collect_direct_struct_ids(const TypeRef& ref, std::unordered_set<std::string>& out) {
+    if (ref.kind == TypeKind::Struct) {
+        out.insert(ref.named_id);
+    }
+    for (const auto& e : ref.element) {
+        collect_direct_struct_ids(e, out);
+    }
+    for (const auto& v : ref.value) {
+        collect_direct_struct_ids(v, out);
+    }
+}
+
 bool ir_uses(const SchemaIr& ir, TypeKind target) {
     for (const auto& m : ir.methods) {
         if (m.return_type.has_value() && type_ref_uses(*m.return_type, target))
@@ -261,6 +273,7 @@ struct EmitterCtx {
     std::string builtins_prefix = "builtins";
     std::string field_fn = "field";
     bool used_builtins = false;
+    bool used_enum_base = false;
     bool needs_base64 = false;
     bool needs_field = false;
     bool needs_unset_sentinel = false;
@@ -521,6 +534,7 @@ struct EmitterCtx {
         case TypeKind::Bytes:
             return "base64.b64encode(" + v + ").decode(\"ascii\")";
         case TypeKind::Enum:
+            used_enum_base = true;
             return v + ".value if isinstance(" + v + ", Enum) else " + v;
         case TypeKind::BlobRef:
         case TypeKind::TensorRef:
@@ -1117,14 +1131,32 @@ std::string emit_python_init_py(const SchemaIr& ir) {
     std::map<std::string, const StructSchema*> struct_map;
     for (const auto& s : ir.structs)
         struct_map[s.id] = &s;
+    std::unordered_set<std::string> union_ids;
     std::unordered_set<std::string> union_variant_ids;
     for (const auto& u : ir.unions) {
+        union_ids.insert(u.id);
         for (const auto& v : u.variants)
             union_variant_ids.insert(v.struct_id);
     }
+    std::unordered_set<std::string> direct_struct_ids;
+    for (const auto& s : ir.structs) {
+        for (const auto& f : s.fields)
+            collect_direct_struct_ids(f.type, direct_struct_ids);
+    }
+    for (const auto& m : ir.methods) {
+        for (const auto& p : m.params)
+            collect_direct_struct_ids(p.type, direct_struct_ids);
+        if (m.return_type.has_value())
+            collect_direct_struct_ids(*m.return_type, direct_struct_ids);
+        if (!m.throws_type_id.empty() && !union_ids.contains(m.throws_type_id))
+            direct_struct_ids.insert(m.throws_type_id);
+    }
+    for (const auto& ev : ir.events) {
+        collect_direct_struct_ids(ev.payload_type, direct_struct_ids);
+    }
 
     for (const auto& s : ir.structs) {
-        if (union_variant_ids.contains(s.id))
+        if (union_variant_ids.contains(s.id) && !direct_struct_ids.contains(s.id))
             continue;
         const std::string cls = to_pascal_case(s.id);
         exports.push_back(cls);
@@ -1176,9 +1208,6 @@ std::string emit_python_init_py(const SchemaIr& ir) {
         if (!m.throws_type_id.empty())
             thrown_ids.insert(m.throws_type_id);
     }
-    std::unordered_set<std::string> union_ids;
-    for (const auto& u : ir.unions)
-        union_ids.insert(u.id);
     for (const auto& tid : thrown_ids) {
         const std::string detail_py = to_pascal_case(tid);
         const std::string err_cls = detail_py + "Error";
@@ -1344,12 +1373,15 @@ std::string emit_python_init_py(const SchemaIr& ir) {
     }
     head << "import os\nfrom collections.abc import Callable\n";
     if (needs_dataclass && ctx.needs_field)
-        head << (field_shadowed ? "from dataclasses import dataclass, field as _viv_field\n"
-                                : "from dataclasses import dataclass, field\n");
+        head << (field_shadowed
+                     ? "from dataclasses import dataclass\nfrom dataclasses import field as "
+                       "_viv_field\n"
+                     : "from dataclasses import dataclass, field\n");
     else if (needs_dataclass)
         head << "from dataclasses import dataclass\n";
     if (needs_enum)
-        head << "from enum import Enum, StrEnum\n";
+        head << (ctx.used_enum_base ? "from enum import Enum, StrEnum\n"
+                                    : "from enum import StrEnum\n");
     std::vector<std::string> typing_imports = {"Any", "Self"};
     if (needs_type_alias)
         typing_imports.push_back("TypeAlias");

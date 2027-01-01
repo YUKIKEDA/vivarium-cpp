@@ -46,7 +46,8 @@ namespace {
 
 std::filesystem::path write_temp_script(const std::string& name, const std::string& content) {
     const auto dir = std::filesystem::temp_directory_path() / "viv_cpp_e2e_scripts";
-    std::filesystem::create_directories(dir);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
     const auto path = dir / name;
     std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
     ofs << content;

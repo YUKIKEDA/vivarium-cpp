@@ -19,15 +19,23 @@ jobs:
         include:
           - os: ubuntu-latest
             sanitizers: "OFF"
+            tsan: "OFF"
             install_smoke: true
           - os: ubuntu-latest
             sanitizers: "ON"
+            tsan: "OFF"
+            install_smoke: false
+          - os: ubuntu-latest
+            sanitizers: "OFF"
+            tsan: "ON"
             install_smoke: false
           - os: macos-latest
             sanitizers: "OFF"
+            tsan: "OFF"
             install_smoke: true
           - os: windows-latest
             sanitizers: "OFF"
+            tsan: "OFF"
             install_smoke: true
 
     steps:
@@ -61,7 +69,8 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DVIVARIUM_WARNINGS_AS_ERRORS=ON \
-            -DVIVARIUM_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+            -DVIVARIUM_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+            -DVIVARIUM_ENABLE_TSAN=${{ matrix.tsan }}
 
       - name: Build
         shell: bash
@@ -69,20 +78,36 @@ jobs:
 
       - name: Run tests (ctest)
         shell: bash
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure -j 4
+          else
+            ctest --test-dir build --output-on-failure -j 4
+          fi
 
       - name: Run studio examples
         shell: bash
         run: |
-          ./build/vivarium_console_studio | tee console_out.txt
-          grep -q "CPP_STUDIO_DEMO_OK" console_out.txt
-          ./build/vivarium_gui_pump_studio | tee gui_out.txt
-          grep -q "GUI_PUMP_DEMO_OK" gui_out.txt
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ./build/vivarium_console_studio | tee console_out.txt
+            grep -q "CPP_STUDIO_DEMO_OK" console_out.txt
+            setarch "$(uname -m)" -R ./build/vivarium_gui_pump_studio | tee gui_out.txt
+            grep -q "GUI_PUMP_DEMO_OK" gui_out.txt
+          else
+            ./build/vivarium_console_studio | tee console_out.txt
+            grep -q "CPP_STUDIO_DEMO_OK" console_out.txt
+            ./build/vivarium_gui_pump_studio | tee gui_out.txt
+            grep -q "GUI_PUMP_DEMO_OK" gui_out.txt
+          fi
 
       - name: Python QA (ruff + 3-OS ty)
         shell: bash
         run: |
-          ./build/vivarium_console_studio --export-sdk build/tmp_sdk
+          if [ "${{ matrix.tsan }}" = "ON" ]; then
+            setarch "$(uname -m)" -R ./build/vivarium_console_studio --export-sdk build/tmp_sdk
+          else
+            ./build/vivarium_console_studio --export-sdk build/tmp_sdk
+          fi
           uvx ruff check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
           uvx ruff format --check src/python_runtime/vivarium_guest_runtime tests/python examples build/tmp_sdk
           for plat in linux win32 darwin; do

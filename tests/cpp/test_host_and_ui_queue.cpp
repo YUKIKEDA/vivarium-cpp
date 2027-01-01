@@ -137,7 +137,7 @@ TEST(HostAndUiQueueTest, HostStopOnUiThreadDoesNotDeadlockWithBlockedUiQueue) {
     std::filesystem::remove_all(sdk_dir);
     contract.export_python_sdk(sdk_dir.string());
 
-    const auto script_dir = std::filesystem::temp_directory_path() / "viv_cpp_host_test_scripts";
+    const auto script_dir = std::filesystem::temp_directory_path() / "viv_cpp_ui_stop_scripts";
     std::filesystem::create_directories(script_dir);
     const auto script = script_dir / "viv_cpp_ui_stop.py";
     {
@@ -193,7 +193,7 @@ TEST(HostAndUiQueueTest, HandshakeTimeoutAndRequestTimeoutAndUtf8BoundaryTrim) {
     std::filesystem::remove_all(sdk_dir);
     contract.export_python_sdk(sdk_dir.string());
 
-    const auto script_dir = std::filesystem::temp_directory_path() / "viv_cpp_host_test_scripts";
+    const auto script_dir = std::filesystem::temp_directory_path() / "viv_cpp_timeout_scripts";
     std::filesystem::create_directories(script_dir);
 
     vivarium::HostOptions opts;

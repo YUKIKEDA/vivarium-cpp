@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace fuzz_types {
@@ -37,6 +38,17 @@ struct DefaultConfig {
     NestedDefault nested;
     std::optional<std::vector<int>> opt_nums;
 };
+
+struct SharedLeaf {
+    int field = 0;
+    std::vector<std::string> tags;
+};
+
+struct OtherBranch {
+    std::string reason;
+};
+
+using MixedUnion = std::variant<SharedLeaf, OtherBranch>;
 
 } // namespace fuzz_types
 
@@ -66,6 +78,16 @@ VIVARIUM_REGISTER_STRUCT(
                            (fuzz_types::NestedDefault{"base", {3, 4}}), "入れ子設定。"),
     VIVARIUM_FIELD_DEFAULT(fuzz_types::DefaultConfig, opt_nums, "optNums",
                            (std::optional<std::vector<int>>{std::vector<int>{7}}), "任意配列。"));
+VIVARIUM_REGISTER_STRUCT(fuzz_types::SharedLeaf, "SharedLeaf", "共用体と単独参照の併用構造体。",
+                         VIVARIUM_FIELD_DEFAULT(fuzz_types::SharedLeaf, field, "field", 1,
+                                                "field シャドウ確認用。"),
+                         VIVARIUM_FIELD_DEFAULT(fuzz_types::SharedLeaf, tags, "tags",
+                                                (std::vector<std::string>{"a"}), "タグ一覧。"));
+VIVARIUM_REGISTER_STRUCT(fuzz_types::OtherBranch, "OtherBranch", "共用体の他バリアント。",
+                         VIVARIUM_FIELD(fuzz_types::OtherBranch, reason, "reason", "理由。"));
+VIVARIUM_REGISTER_UNION(fuzz_types::MixedUnion, "MixedUnion", "kind", "併用検証判別共用体。",
+                        VIVARIUM_VARIANT("leaf", fuzz_types::SharedLeaf),
+                        VIVARIUM_VARIANT("other", fuzz_types::OtherBranch));
 
 namespace {
 
@@ -225,6 +247,63 @@ TEST(SdkEmitterFuzzTest, CollectionStructAndEnumDefaultsImportRoundTripAndIsolat
                "rt = sdk.DefaultConfig.from_wire(b.to_wire())\n"
                "assert rt == b\n"
                "print('DEFAULTS_PY_PROBE_OK')\n";
+    }
+    const std::string py_exe = VIVARIUM_PYTHON_EXE;
+    const std::string inner =
+        "\"" + py_exe + "\" \"" + probe.string() + "\" \"" + tmp.string() + "\"";
+#ifdef _WIN32
+    const std::string cmd = "\"" + inner + "\"";
+#else
+    const std::string cmd = inner;
+#endif
+    EXPECT_EQ(std::system(cmd.c_str()), 0);
+    std::filesystem::remove_all(tmp);
+}
+
+TEST(SdkEmitterFuzzTest, StructUsedAsBothUnionVariantAndStandaloneAndShadowedFieldImport) {
+    vivarium::Contract contract("dual_use_sdk");
+    contract.query(
+        "mix.pick",
+        [](const fuzz_types::MixedUnion& u) {
+            return std::holds_alternative<fuzz_types::SharedLeaf>(u)
+                       ? std::get<fuzz_types::SharedLeaf>(u)
+                       : fuzz_types::SharedLeaf{2, {"fallback"}};
+        },
+        vivarium::Arg<fuzz_types::MixedUnion>("u", "判別共用体。"),
+        vivarium::Doc("共用体バリアントを単独型でも返すメソッド。"));
+    contract.query(
+        "mode.get", []() { return fuzz_types::FastMode::FastPath; },
+        vivarium::Doc("出力専用 Enum の不要 import 抑止確認。"));
+
+    const std::string py = contract.emit_python_sdk_init();
+    EXPECT_NE(py.find("class SharedLeaf:"), std::string::npos);
+    EXPECT_NE(py.find("class MixedUnionSharedLeaf:"), std::string::npos);
+    EXPECT_NE(py.find("from dataclasses import dataclass\n"
+                      "from dataclasses import field as _viv_field\n"),
+              std::string::npos);
+    EXPECT_EQ(py.find("from dataclasses import dataclass, field as _viv_field"), std::string::npos);
+    EXPECT_NE(py.find("from enum import StrEnum\n"), std::string::npos);
+    EXPECT_EQ(py.find("from enum import Enum, StrEnum\n"), std::string::npos);
+
+    const auto tmp = std::filesystem::temp_directory_path() / "viv_cpp_sdk_dual_use";
+    std::filesystem::remove_all(tmp);
+    contract.export_python_sdk(tmp.string());
+    ASSERT_TRUE(run_python_check(tmp.string(), "dual_use_sdk"));
+
+    const auto probe = tmp / "_probe_dual_use.py";
+    {
+        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
+        ofs << "import sys\n"
+               "sys.path.insert(0, sys.argv[1])\n"
+               "import dual_use_sdk as sdk\n"
+               "leaf = sdk.SharedLeaf()\n"
+               "v = sdk.MixedUnionSharedLeaf()\n"
+               "assert leaf.field == 1 and leaf.tags == ['a']\n"
+               "assert v.field == 1 and v.tags == ['a']\n"
+               "assert sdk.SharedLeaf.from_wire(leaf.to_wire()) == leaf\n"
+               "assert sdk.MixedUnionSharedLeaf.from_wire(v.to_wire()) == v\n"
+               "assert sdk.FastMode.FAST_PATH.value == 'fast'\n"
+               "print('DUAL_USE_PY_PROBE_OK')\n";
     }
     const std::string py_exe = VIVARIUM_PYTHON_EXE;
     const std::string inner =

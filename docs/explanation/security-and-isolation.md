@@ -5,7 +5,7 @@
 ## IPC トランスポート境界
 
 - **Windows Named Pipe**: 接続元プロセスのユーザー SID のみにフルアクセスを許可する SDDL DACL（`D:(A;;GA;;;<SID>)`）と `PIPE_REJECT_REMOTE_CLIENTS` を設定し、別 OS ユーザーやリモートからの接続をカーネル層で遮断します。起動直後の `ENOENT` 競合を防ぐため、先頭インスタンスを `start()` 前に先行生成します。
-- **POSIX Unix Domain Socket**: `0700` のユーザー専用ディレクトリ（`vivarium-<uid>`）内に `0600` でソケットを配置し、`lstat` でシンボリックリンクと非ソケット通常ファイルを拒否します。
+- **POSIX Unix Domain Socket**: `0700` のユーザー専用ディレクトリ（`v-<uid>`）内に `0600` でソケットを配置し、`lstat` でシンボリックリンクと非ソケット通常ファイルを拒否します。
 
 ## 認証とエラー情報制御
 

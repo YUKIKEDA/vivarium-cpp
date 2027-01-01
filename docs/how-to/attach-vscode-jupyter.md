@@ -13,7 +13,7 @@ void enable_external_attach(vivarium::HostOptions& options) {
 }
 ```
 
-`host.start()` を呼ぶと、現在ユーザー専用の `0700` ディレクトリ（Windows では `%LOCALAPPDATA%\Vivarium\sessions\<app_folder>`、POSIX では `$XDG_RUNTIME_DIR/vivarium-<uid>/sessions/<app_folder>`）へ `0600` 権限の JSON ファイルがアトミックに書き出されます。
+`host.start()` を呼ぶと、現在ユーザー専用の `0700` ディレクトリ（Windows では `%LOCALAPPDATA%\Vivarium\sessions\<app_folder>`、POSIX では `$XDG_RUNTIME_DIR/vivarium/sessions/<app_folder>`、`XDG_RUNTIME_DIR` 未設定時は `/tmp/vivarium-<user>/sessions/<app_folder>`）へ `0600` 権限の JSON ファイルがアトミックに書き出されます。
 
 `host.stop()` またはプロセス終了時に、このファイルは削除されます。PID 再利用を防ぐため、`processStartTime` も記録されます。
 

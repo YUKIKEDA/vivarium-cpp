@@ -6,6 +6,16 @@ option(VIVARIUM_BUILD_TESTS "Build GoogleTest unit, fuzz, stress, and Python E2E
 option(VIVARIUM_BUILD_EXAMPLES "Build console and GUI pump studio examples" ON)
 option(VIVARIUM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(VIVARIUM_ENABLE_SANITIZERS "Enable ASan and UBSan on GCC/Clang" OFF)
+option(VIVARIUM_ENABLE_TSAN "Enable ThreadSanitizer on GCC/Clang" OFF)
+
+if(VIVARIUM_ENABLE_SANITIZERS AND VIVARIUM_ENABLE_TSAN)
+    message(FATAL_ERROR "Cannot enable VIVARIUM_ENABLE_SANITIZERS and VIVARIUM_ENABLE_TSAN simultaneously.")
+endif()
+
+if(VIVARIUM_ENABLE_TSAN AND NOT MSVC)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
