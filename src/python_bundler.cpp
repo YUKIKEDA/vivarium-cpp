@@ -147,7 +147,7 @@ struct ProcessOutput {
 };
 
 ProcessOutput run_process_capture(const std::string& exe, const std::vector<std::string>& args,
-                                  DWORD timeout_ms = 300000) {
+                                  std::uint32_t timeout_ms = 300000) {
 #ifdef _WIN32
     std::wstring cmd = quote_win_arg(exe);
     for (const auto& a : args) {
@@ -179,7 +179,7 @@ ProcessOutput run_process_capture(const std::string& exe, const std::vector<std:
         out.append(buf, n);
     }
     CloseHandle(r);
-    const DWORD wait_res = WaitForSingleObject(pi.hProcess, timeout_ms);
+    const DWORD wait_res = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout_ms));
     DWORD code = 1;
     if (wait_res == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 1);

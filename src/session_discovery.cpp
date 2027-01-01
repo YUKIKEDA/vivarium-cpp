@@ -32,17 +32,17 @@ namespace vivarium::internal {
 
 namespace {
 
-std::string path_to_utf8(const std::filesystem::path& p) {
-    const std::u8string u8 = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
 std::filesystem::path utf8_to_path(std::string_view s) {
     return std::filesystem::path(
         std::u8string_view(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
 #ifdef _WIN32
+std::string path_to_utf8(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 std::string get_env_string(const char* name) {
     const std::wstring wname(name, name + std::strlen(name));
     const DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
