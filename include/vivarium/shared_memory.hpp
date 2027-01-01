@@ -5,6 +5,7 @@
 #pragma once
 
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 #include "vivarium/schema.hpp"
 
 #include <atomic>
@@ -28,6 +29,7 @@ namespace vivarium {
  */
 enum class DType {
     F16,
+    BF16,
     F32,
     F64,
     I8,
@@ -42,11 +44,55 @@ enum class DType {
 };
 
 /**
+ * @brief IEEE 754 binary16（`f16`）の 2 バイトストレージ表現です。
+ */
+struct Float16 {
+    /// @brief 生 16-bit IEEE 754 half パターン。
+    std::uint16_t bits = 0;
+
+    /// @brief `float` から `f16`（round-to-nearest-even）へ変換します。
+    /// @param value 変換元単精度浮動小数点値。
+    /// @return 変換後の @ref Float16 。
+    [[nodiscard]] VIVARIUM_API static Float16 from_float(float value) noexcept;
+
+    /// @brief `f16` から `float` へ変換します。
+    /// @return 復元された単精度浮動小数点値。
+    [[nodiscard]] VIVARIUM_API float to_float() const noexcept;
+
+    /// @brief ビット列の等価比較を行います。
+    /// @param other 比較対象。
+    /// @return ビット列が一致すれば `true`。
+    bool operator==(const Float16& other) const = default;
+};
+
+/**
+ * @brief bfloat16（`bf16`）の 2 バイトストレージ表現です。
+ */
+struct BFloat16 {
+    /// @brief 生 16-bit bfloat16 パターン（`float` 上位 16 bit）。
+    std::uint16_t bits = 0;
+
+    /// @brief `float` から `bf16`（round-to-nearest-even）へ変換します。
+    /// @param value 変換元単精度浮動小数点値。
+    /// @return 変換後の @ref BFloat16 。
+    [[nodiscard]] VIVARIUM_API static BFloat16 from_float(float value) noexcept;
+
+    /// @brief `bf16` から `float` へ変換します。
+    /// @return 復元された単精度浮動小数点値。
+    [[nodiscard]] VIVARIUM_API float to_float() const noexcept;
+
+    /// @brief ビット列の等価比較を行います。
+    /// @param other 比較対象。
+    /// @return ビット列が一致すれば `true`。
+    bool operator==(const BFloat16& other) const = default;
+};
+
+/**
  * @brief @ref DType のワイヤ名を取得します。
  * @param dtype 対象要素型。
  * @return `"f32"` などの正規文字列。
  */
-[[nodiscard]] std::string_view dtype_wire_name(DType dtype) noexcept;
+[[nodiscard]] VIVARIUM_API std::string_view dtype_wire_name(DType dtype) noexcept;
 
 /**
  * @brief ワイヤ名から @ref DType を解析します。
@@ -54,14 +100,14 @@ enum class DType {
  * @return 解析済み @ref DType 。
  * @throws RpcException 未知の要素型名の場合（@ref ErrorCode::SharedMemoryError ）。
  */
-[[nodiscard]] DType parse_dtype(std::string_view name);
+[[nodiscard]] VIVARIUM_API DType parse_dtype(std::string_view name);
 
 /**
  * @brief @ref DType の 1 要素あたりバイト数を返します。
  * @param dtype 対象要素型。
  * @return バイト数。
  */
-[[nodiscard]] std::size_t dtype_byte_size(DType dtype) noexcept;
+[[nodiscard]] VIVARIUM_API std::size_t dtype_byte_size(DType dtype) noexcept;
 
 /**
  * @brief C++ 数値型から @ref DType を導出する特性テンプレートです。
@@ -70,6 +116,17 @@ enum class DType {
 template <typename T> struct DTypeOf {
     /// @brief 既定では未対応要素型。
     static constexpr bool valid = false;
+};
+
+/** @brief `Float16` -> `f16` 対応。 */
+template <> struct DTypeOf<Float16> {
+    static constexpr bool valid = true;
+    static constexpr DType value = DType::F16;
+};
+/** @brief `BFloat16` -> `bf16` 対応。 */
+template <> struct DTypeOf<BFloat16> {
+    static constexpr bool valid = true;
+    static constexpr DType value = DType::BF16;
 };
 
 /** @brief `float` -> `f32` 対応。 */
@@ -180,16 +237,16 @@ struct TensorRef {
 template <> struct SchemaTraits<BlobRef> {
     static constexpr bool supported = true;
     static TypeRef describe(SchemaIr&) { return {TypeKind::BlobRef, false, {}, {}, {}}; }
-    static nlohmann::json to_json(const BlobRef& ref);
-    static BlobRef from_json(const nlohmann::json& j, std::string_view path);
+    VIVARIUM_API static nlohmann::json to_json(const BlobRef& ref);
+    VIVARIUM_API static BlobRef from_json(const nlohmann::json& j, std::string_view path);
 };
 
 /** @brief @ref TensorRef の @ref SchemaTraits 特殊化。 */
 template <> struct SchemaTraits<TensorRef> {
     static constexpr bool supported = true;
     static TypeRef describe(SchemaIr&) { return {TypeKind::TensorRef, false, {}, {}, {}}; }
-    static nlohmann::json to_json(const TensorRef& ref);
-    static TensorRef from_json(const nlohmann::json& j, std::string_view path);
+    VIVARIUM_API static nlohmann::json to_json(const TensorRef& ref);
+    VIVARIUM_API static TensorRef from_json(const nlohmann::json& j, std::string_view path);
 };
 
 class SharedMemoryManager;
@@ -208,7 +265,8 @@ class SharedBlob {
      * @param base_ptr OS マッピング先頭ポインタ（0 バイト時は `nullptr`）。
      * @param release_fn 破棄時に参照カウントを減算するコールバック。
      */
-    SharedBlob(BlobRef descriptor, std::byte* base_ptr, std::function<void()> release_fn);
+    VIVARIUM_API SharedBlob(BlobRef descriptor, std::byte* base_ptr,
+                            std::function<void()> release_fn);
 
     SharedBlob(const SharedBlob&) = delete;
     SharedBlob& operator=(const SharedBlob&) = delete;
@@ -217,17 +275,17 @@ class SharedBlob {
      * @brief ムーブコンストラクタ。
      * @param other ムーブ元。
      */
-    SharedBlob(SharedBlob&& other) noexcept;
+    VIVARIUM_API SharedBlob(SharedBlob&& other) noexcept;
 
     /**
      * @brief ムーブ代入演算子。
      * @param other ムーブ元。
      * @return 自身への参照。
      */
-    SharedBlob& operator=(SharedBlob&& other) noexcept;
+    VIVARIUM_API SharedBlob& operator=(SharedBlob&& other) noexcept;
 
     /// @brief 保持中のリース参照を解放します。
-    ~SharedBlob();
+    VIVARIUM_API ~SharedBlob();
 
     /**
      * @brief 記述子を取得します。
@@ -240,23 +298,23 @@ class SharedBlob {
      * @return ビュー領域スパン。
      * @throws RpcException 読み取り専用または破棄済みの場合。
      */
-    [[nodiscard]] std::span<std::byte> span();
+    [[nodiscard]] VIVARIUM_API std::span<std::byte> span();
 
     /**
      * @brief 読み取り専用のバイトスパンを取得します。
      * @return ビュー領域スパン。
      */
-    [[nodiscard]] std::span<const std::byte> read_only_span() const;
+    [[nodiscard]] VIVARIUM_API std::span<const std::byte> read_only_span() const;
 
     /**
      * @brief 変更内容を OS マッピングへフラッシュします（必要時）。
      */
-    void flush() const;
+    VIVARIUM_API void flush() const;
 
     /**
      * @brief 明示的にリース参照を解放します（冪等）。
      */
-    void close() noexcept;
+    VIVARIUM_API void close() noexcept;
 
     /**
      * @brief ビューが有効かどうかを返します。
@@ -377,14 +435,16 @@ class SharedMemoryManager {
      * @param shm_dir POSIX 共有メモリ配置ディレクトリオーバーライド（空時は自動）。
      * @param instance_id ホスト固有インスタンス ID。
      */
-    SharedMemoryManager(std::size_t max_leases_per_session, std::int64_t max_bytes_per_session,
-                        std::int64_t max_total_bytes, std::string shm_dir, std::string instance_id);
+    VIVARIUM_API SharedMemoryManager(std::size_t max_leases_per_session,
+                                     std::int64_t max_bytes_per_session,
+                                     std::int64_t max_total_bytes, std::string shm_dir,
+                                     std::string instance_id);
 
     SharedMemoryManager(const SharedMemoryManager&) = delete;
     SharedMemoryManager& operator=(const SharedMemoryManager&) = delete;
 
     /// @brief 全残存マッピングと POSIX バッキングファイルを破棄します。
-    ~SharedMemoryManager();
+    VIVARIUM_API ~SharedMemoryManager();
 
     /**
      * @brief ホスト所有またはセッション所有のバイトバッファを確保してピン留めビューを返します。
@@ -394,8 +454,9 @@ class SharedMemoryManager {
      * @return ピン留め済み @ref SharedBlob （`ref_count=2` で確保）。
      * @throws RpcException クォータ超過または OS 確保失敗時。
      */
-    [[nodiscard]] SharedBlob alloc_blob(std::int64_t byte_length, bool client_read_only = false,
-                                        std::uint64_t owner_session_id = 0);
+    [[nodiscard]] VIVARIUM_API SharedBlob alloc_blob(std::int64_t byte_length,
+                                                     bool client_read_only = false,
+                                                     std::uint64_t owner_session_id = 0);
 
     /**
      * @brief ゲスト
@@ -405,8 +466,8 @@ class SharedMemoryManager {
      * @param session_id 所有セッション ID。
      * @return 記述子 @ref BlobRef 。
      */
-    [[nodiscard]] BlobRef alloc_guest_blob(std::int64_t byte_length, bool read_only,
-                                           std::uint64_t session_id);
+    [[nodiscard]] VIVARIUM_API BlobRef alloc_guest_blob(std::int64_t byte_length, bool read_only,
+                                                        std::uint64_t session_id);
 
     /**
      * @brief ホスト所有またはセッション所有のテンソルを確保してピン留めビューを返します。
@@ -434,23 +495,24 @@ class SharedMemoryManager {
      * @param session_id 所有セッション ID。
      * @return テンソル記述子 @ref TensorRef 。
      */
-    [[nodiscard]] TensorRef alloc_guest_tensor(std::string_view dtype_name,
-                                               std::span<const std::int64_t> shape, bool read_only,
-                                               std::uint64_t session_id);
+    [[nodiscard]] VIVARIUM_API TensorRef alloc_guest_tensor(std::string_view dtype_name,
+                                                            std::span<const std::int64_t> shape,
+                                                            bool read_only,
+                                                            std::uint64_t session_id);
 
     /**
      * @brief 既存リースをホスト正本検証付きでピン留めします。
      * @param lease_id リース ID。
      * @return ピン留め済み @ref SharedBlob 。
      */
-    [[nodiscard]] SharedBlob pin_lease(const std::string& lease_id);
+    [[nodiscard]] VIVARIUM_API SharedBlob pin_lease(const std::string& lease_id);
 
     /**
      * @brief 既存 @ref BlobRef のスライス境界とホスト正本情報を検証・正規化してピン留めします。
      * @param descriptor 入力記述子。
      * @return ピン留め済み @ref SharedBlob 。
      */
-    [[nodiscard]] SharedBlob pin_blob(const BlobRef& descriptor);
+    [[nodiscard]] VIVARIUM_API SharedBlob pin_blob(const BlobRef& descriptor);
 
     /**
      * @brief 既存 @ref TensorRef の境界・アラインメント・`dtype`・C
@@ -472,32 +534,33 @@ class SharedMemoryManager {
      * @param enforce_owner `true` の場合は所有者不一致時に拒否。
      * @return 解放した場合 `true`、既に未登録の場合 `false`。
      */
-    bool release_lease(const std::string& lease_id, std::uint64_t caller_session_id = 0,
-                       bool enforce_owner = false);
+    VIVARIUM_API bool release_lease(const std::string& lease_id,
+                                    std::uint64_t caller_session_id = 0,
+                                    bool enforce_owner = false);
 
     /**
      * @brief 切断セッションが所有する全リースを解放し、遅延確保中の同セッション要求も遮断します。
      * @param session_id 切断されたセッション ID。
      */
-    void release_session_leases(std::uint64_t session_id);
+    VIVARIUM_API void release_session_leases(std::uint64_t session_id);
 
     /**
      * @brief アクティブセッションを登録し、切断後の永続 ID 保持を不要にします。
      * @param session_id 接続されたセッション ID（0 は無視）。
      */
-    void register_session(std::uint64_t session_id);
+    VIVARIUM_API void register_session(std::uint64_t session_id);
 
     /**
      * @brief 現在の登録リース数を返します（テスト・診断用）。
      * @return 登録済みリース件数。
      */
-    [[nodiscard]] std::size_t active_lease_count() const;
+    [[nodiscard]] VIVARIUM_API std::size_t active_lease_count() const;
 
     /**
      * @brief 現在の確保合計バイト数を返します（テスト・診断用）。
      * @return 合計バイト数。
      */
-    [[nodiscard]] std::int64_t total_allocated_bytes() const;
+    [[nodiscard]] VIVARIUM_API std::int64_t total_allocated_bytes() const;
 
     /**
      * @brief テンソル形状と要素サイズから C 連続バイトストライドと総バイト長を計算します。
@@ -507,7 +570,7 @@ class SharedMemoryManager {
      * @return 総バイト長（0 要素時は 0、0 次元スカラー時は `elem_size`）。
      * @throws RpcException 負の次元または乗算オーバーフロー時。
      */
-    [[nodiscard]] static std::int64_t
+    [[nodiscard]] VIVARIUM_API static std::int64_t
     compute_contiguous_strides(std::size_t elem_size, std::span<const std::int64_t> shape,
                                std::vector<std::int64_t>& out_strides);
 
@@ -515,12 +578,12 @@ class SharedMemoryManager {
     /// @brief OS 固有マッピングハンドルを保持する内部エントリです。
     struct LeaseEntry;
 
-    std::pair<TensorRef, SharedBlob>
+    VIVARIUM_API std::pair<TensorRef, SharedBlob>
     alloc_tensor_impl(DType dtype, std::span<const std::int64_t> shape, bool client_read_only,
                       std::uint64_t owner_session_id, bool add_host_pin);
 
-    std::pair<TensorRef, SharedBlob> pin_tensor_impl(DType expected_dtype,
-                                                     const TensorRef& descriptor);
+    VIVARIUM_API std::pair<TensorRef, SharedBlob> pin_tensor_impl(DType expected_dtype,
+                                                                  const TensorRef& descriptor);
 
     std::shared_ptr<LeaseEntry> create_lease(std::int64_t byte_length, bool read_only,
                                              std::uint64_t owner_session_id, bool add_host_pin);

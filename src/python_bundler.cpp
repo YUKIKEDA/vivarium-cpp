@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -191,9 +192,29 @@ ProcessOutput run_process_capture(const std::string& exe, const std::vector<std:
     return {static_cast<int>(code), std::move(out)};
 #else
     (void)timeout_ms;
+    // fork() 後にヒープ確保を行わないよう引数配列を事前に構築する。
+    std::vector<std::string> storage;
+    storage.reserve(args.size() + 1);
+    storage.push_back(exe);
+    for (const auto& a : args) {
+        storage.push_back(a);
+    }
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& s : storage) {
+        argv.push_back(s.data());
+    }
+    argv.push_back(nullptr);
+
     int pfd[2]{-1, -1};
     if (::pipe(pfd) != 0)
         return {};
+    for (int fd : pfd) {
+        const int flags = ::fcntl(fd, F_GETFD);
+        if (flags >= 0) {
+            (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        }
+    }
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(pfd[0]);
@@ -205,14 +226,6 @@ ProcessOutput run_process_capture(const std::string& exe, const std::vector<std:
         ::dup2(pfd[1], STDERR_FILENO);
         ::close(pfd[0]);
         ::close(pfd[1]);
-        std::vector<std::string> storage;
-        storage.push_back(exe);
-        for (const auto& a : args)
-            storage.push_back(a);
-        std::vector<char*> argv;
-        for (auto& s : storage)
-            argv.push_back(s.data());
-        argv.push_back(nullptr);
         ::execv(exe.c_str(), argv.data());
         ::_exit(127);
     }
@@ -225,7 +238,8 @@ ProcessOutput run_process_capture(const std::string& exe, const std::vector<std:
     }
     ::close(pfd[0]);
     int status = 0;
-    ::waitpid(pid, &status, 0);
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
     const int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     return {exit_code, std::move(out)};
 #endif
@@ -579,8 +593,11 @@ std::expected<PythonResolution, Error> resolve_python(const std::string& explici
     const fs::path base = app_base_dir.empty() ? fs::current_path() : utf8_to_path(app_base_dir);
     std::vector<fs::path> bundled_candidates = {
         base / "python" / "python.exe",
+        base / "python" / "python" / "python.exe",
         base / "python" / "bin" / "python3",
         base / "python" / "bin" / "python",
+        base / "python" / "python" / "bin" / "python3",
+        base / "python" / "python" / "bin" / "python",
     };
     for (const auto& cand : bundled_candidates) {
         const std::string cand_utf8 = path_to_utf8(cand);
@@ -619,13 +636,24 @@ std::expected<void, Error> extract_archive_safe(const std::string& archive_path,
         return std::unexpected(
             Error(ErrorCode::ValidationError, "アーカイブが見つかりません: " + archive_path));
     }
-    const std::string tar_exe = find_executable_in_path(
+    std::string tar_exe;
 #ifdef _WIN32
-        "tar.exe"
+    // Windows の PATH に Git/MSYS の GNU tar が先にあると .zip を読めないため System32 (bsdtar)
+    // を優先する。
+    wchar_t sys_dir[MAX_PATH] = {};
+    const UINT sys_len = GetSystemDirectoryW(sys_dir, MAX_PATH);
+    if (sys_len > 0 && sys_len < MAX_PATH) {
+        const fs::path bsdtar = fs::path(sys_dir) / L"tar.exe";
+        if (fs::exists(bsdtar)) {
+            tar_exe = path_to_utf8(bsdtar);
+        }
+    }
+    if (tar_exe.empty()) {
+        tar_exe = find_executable_in_path("tar.exe");
+    }
 #else
-        "tar"
+    tar_exe = find_executable_in_path("tar");
 #endif
-    );
     if (tar_exe.empty()) {
         return std::unexpected(
             Error(ErrorCode::InternalError, "展開用 tar バイナリが見つかりません。"));
@@ -769,6 +797,40 @@ std::expected<std::string, Error> ensure_python_bundle(const PythonBundleOptions
         return std::unexpected(ex.error());
     }
 
+    auto flatten_single_root = [](const std::filesystem::path& staging_dir) {
+        namespace fs = std::filesystem;
+        std::error_code fec;
+        std::vector<fs::directory_entry> entries;
+        for (const auto& e : fs::directory_iterator(staging_dir, fec)) {
+            entries.push_back(e);
+            if (entries.size() > 1) {
+                return;
+            }
+        }
+        if (fec || entries.size() != 1) {
+            return;
+        }
+        const auto st = fs::symlink_status(entries[0].path(), fec);
+        if (fec || fs::is_symlink(st) || !fs::is_directory(st)) {
+            return;
+        }
+        const std::string leaf = to_lower(path_to_utf8(entries[0].path().filename()));
+        if (leaf == "bin" || leaf == "scripts" || leaf == "lib" || leaf == "dlls" ||
+            leaf == "include") {
+            return;
+        }
+        const fs::path unwrap =
+            utf8_to_path(path_to_utf8(staging_dir) + "-unwrap-" + internal::random_hex(3));
+        fs::rename(entries[0].path(), unwrap, fec);
+        if (fec) {
+            return;
+        }
+        fs::remove_all(staging_dir, fec);
+        fs::rename(unwrap, staging_dir, fec);
+    };
+    // python-build-standalone 等の単一ルートディレクトリ（python/）を展開直下へ引き上げる。
+    flatten_single_root(staging);
+
     std::error_code ec;
     if (std::filesystem::exists(out_dir_fs, ec)) {
         std::filesystem::remove_all(out_dir_fs, ec);
@@ -779,16 +841,34 @@ std::expected<std::string, Error> ensure_python_bundle(const PythonBundleOptions
             Error(ErrorCode::InternalError, "ステージングディレクトリ配置に失敗しました。"));
     }
 
-    if (is_win && dist == PythonDistribution::Embed && options.patch_windows_pth) {
-        patch_windows_embed_pth(options.output_directory);
+    const std::vector<std::filesystem::path> exe_candidates =
+        is_win ? std::vector<std::filesystem::path>{out_dir_fs / "python.exe",
+                                                    out_dir_fs / "python" / "python.exe"}
+               : std::vector<std::filesystem::path>{out_dir_fs / "bin" / "python3",
+                                                    out_dir_fs / "bin" / "python",
+                                                    out_dir_fs / "python" / "bin" / "python3",
+                                                    out_dir_fs / "python" / "bin" / "python"};
+    std::filesystem::path found_exe;
+    for (const auto& cand : exe_candidates) {
+        if (std::filesystem::exists(cand, ec)) {
+            found_exe = cand;
+            break;
+        }
     }
 
-    const std::filesystem::path exe =
-        is_win ? (out_dir_fs / "python.exe") : (out_dir_fs / "python" / "bin" / "python3");
-    if (std::filesystem::exists(exe, ec)) {
-        return path_to_utf8(exe);
+    if (is_win && dist == PythonDistribution::Embed && options.patch_windows_pth) {
+        patch_windows_embed_pth(options.output_directory);
+        if (!found_exe.empty() && found_exe.parent_path() != out_dir_fs) {
+            patch_windows_embed_pth(path_to_utf8(found_exe.parent_path()));
+        }
     }
-    return options.output_directory;
+
+    if (!found_exe.empty()) {
+        return path_to_utf8(found_exe);
+    }
+    return std::unexpected(Error(ErrorCode::InternalError,
+                                 "展開後のディレクトリ内に Python 実行ファイルが見つかりません: " +
+                                     options.output_directory));
 }
 
 } // namespace vivarium

@@ -8,6 +8,7 @@
 #include "internal/transport.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -42,12 +43,8 @@ std::wstring utf8_to_wide(std::string_view s) {
 }
 #endif
 
+#ifndef _WIN32
 std::string resolve_posix_shm_dir(const std::string& override_dir, const std::string& instance_id) {
-#ifdef _WIN32
-    (void)override_dir;
-    (void)instance_id;
-    return {};
-#else
     std::string root = override_dir;
     if (root.empty()) {
         if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg != nullptr && *xdg != '\0') {
@@ -65,8 +62,8 @@ std::string resolve_posix_shm_dir(const std::string& override_dir, const std::st
     }
     const std::string user_bucket = "v-" + std::to_string(static_cast<unsigned long>(::geteuid()));
     return internal::ensure_private_subtree(root, {user_bucket, "shm", instance_id});
-#endif
 }
+#endif
 
 std::int64_t checked_mul(std::int64_t a, std::int64_t b) {
     if (a < 0 || b < 0) {
@@ -84,10 +81,92 @@ std::int64_t checked_mul(std::int64_t a, std::int64_t b) {
 
 } // namespace
 
+Float16 Float16::from_float(float value) noexcept {
+    // IEEE 754 binary32 -> binary16 (round-to-nearest-even)
+    const std::uint32_t f = std::bit_cast<std::uint32_t>(value);
+    const std::uint16_t sign = static_cast<std::uint16_t>((f >> 16u) & 0x8000u);
+    const std::int32_t exp = static_cast<std::int32_t>((f >> 23u) & 0xffu) - 127 + 15;
+    std::uint32_t mant = f & 0x007fffffu;
+    if (((f >> 23u) & 0xffu) == 0xffu) {
+        if (mant != 0) {
+            return Float16{static_cast<std::uint16_t>(sign | 0x7e00u)};
+        }
+        return Float16{static_cast<std::uint16_t>(sign | 0x7c00u)};
+    }
+    if (exp >= 31) {
+        return Float16{static_cast<std::uint16_t>(sign | 0x7c00u)};
+    }
+    if (exp <= 0) {
+        if (exp < -10) {
+            return Float16{sign};
+        }
+        mant |= 0x00800000u;
+        const std::uint32_t shift = static_cast<std::uint32_t>(14 - exp);
+        const std::uint32_t half_mant = mant >> shift;
+        const std::uint32_t rem = mant & ((1u << shift) - 1u);
+        const std::uint32_t halfway = 1u << (shift - 1u);
+        const std::uint32_t inc =
+            (rem > halfway || (rem == halfway && (half_mant & 1u) != 0u)) ? 1u : 0u;
+        return Float16{static_cast<std::uint16_t>(sign | (half_mant + inc))};
+    }
+    const std::uint32_t rem = mant & 0x1fffu;
+    std::uint32_t half_mant = mant >> 13u;
+    std::uint32_t out_exp = static_cast<std::uint32_t>(exp);
+    if (rem > 0x1000u || (rem == 0x1000u && (half_mant & 1u) != 0u)) {
+        ++half_mant;
+        if (half_mant >= 0x0400u) {
+            half_mant = 0;
+            ++out_exp;
+            if (out_exp >= 31u) {
+                return Float16{static_cast<std::uint16_t>(sign | 0x7c00u)};
+            }
+        }
+    }
+    return Float16{static_cast<std::uint16_t>(sign | (out_exp << 10u) | half_mant)};
+}
+
+float Float16::to_float() const noexcept {
+    const std::uint32_t sign = static_cast<std::uint32_t>(bits & 0x8000u) << 16u;
+    std::uint32_t exp = (bits >> 10u) & 0x1fu;
+    std::uint32_t mant = bits & 0x03ffu;
+    if (exp == 0x1fu) {
+        return std::bit_cast<float>(sign | 0x7f800000u | (mant != 0u ? 0x00400000u : 0u));
+    }
+    if (exp == 0u) {
+        if (mant == 0u) {
+            return std::bit_cast<float>(sign);
+        }
+        exp = 127u - 14u;
+        while ((mant & 0x0400u) == 0u) {
+            mant <<= 1u;
+            --exp;
+        }
+        mant &= 0x03ffu;
+        return std::bit_cast<float>(sign | (exp << 23u) | (mant << 13u));
+    }
+    exp += (127u - 15u);
+    return std::bit_cast<float>(sign | (exp << 23u) | (mant << 13u));
+}
+
+BFloat16 BFloat16::from_float(float value) noexcept {
+    const std::uint32_t f = std::bit_cast<std::uint32_t>(value);
+    if ((f & 0x7f800000u) == 0x7f800000u && (f & 0x007fffffu) != 0u) {
+        return BFloat16{static_cast<std::uint16_t>((f >> 16u) | 0x0040u)};
+    }
+    const std::uint32_t rounding_bias = ((f >> 16u) & 1u) + 0x7fffu;
+    return BFloat16{static_cast<std::uint16_t>((f + rounding_bias) >> 16u)};
+}
+
+float BFloat16::to_float() const noexcept {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16u);
+}
+
 std::string_view dtype_wire_name(DType dtype) noexcept {
     switch (dtype) {
     case DType::F16:
         return "f16";
+    case DType::BF16:
+        return "bf16";
     case DType::F32:
         return "f32";
     case DType::F64:
@@ -117,6 +196,8 @@ std::string_view dtype_wire_name(DType dtype) noexcept {
 DType parse_dtype(std::string_view name) {
     if (name == "f16")
         return DType::F16;
+    if (name == "bf16")
+        return DType::BF16;
     if (name == "f32")
         return DType::F32;
     if (name == "f64")
@@ -150,6 +231,7 @@ std::size_t dtype_byte_size(DType dtype) noexcept {
     case DType::Bool:
         return 1;
     case DType::F16:
+    case DType::BF16:
     case DType::I16:
     case DType::U16:
         return 2;
@@ -418,12 +500,17 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
                                "セッションあたりの共有メモリリース数上限を超過しました。");
         }
         const std::int64_t cur_bytes = session_bytes_[owner_session_id];
+        constexpr std::int64_t kMaxI64 = std::numeric_limits<std::int64_t>::max();
+        if (byte_length > kMaxI64 - cur_bytes || byte_length > kMaxI64 - total_bytes_) {
+            throw RpcException(ErrorCode::SharedMemoryError,
+                               "共有メモリバイト数が 64-bit 上限を超過しました。");
+        }
         if (owner_session_id != 0 && max_bytes_per_session_ > 0 &&
-            cur_bytes + byte_length > max_bytes_per_session_) {
+            byte_length > max_bytes_per_session_ - cur_bytes) {
             throw RpcException(ErrorCode::SharedMemoryError,
                                "セッションあたりの共有メモリバイト上限を超過しました。");
         }
-        if (max_total_bytes_ > 0 && total_bytes_ + byte_length > max_total_bytes_) {
+        if (max_total_bytes_ > 0 && byte_length > max_total_bytes_ - total_bytes_) {
             throw RpcException(ErrorCode::SharedMemoryError,
                                "ホスト全体の共有メモリバイト上限を超過しました。");
         }
@@ -447,8 +534,13 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
 
     try {
         if (byte_length == 0) {
-            entry->descriptor.map_kind = "empty";
+#ifdef _WIN32
+            entry->descriptor.map_kind = "win_named";
+            entry->descriptor.map_path = "Local\\vivarium-empty-" + lease_id;
+#else
+            entry->descriptor.map_kind = "file";
             entry->descriptor.map_path = "";
+#endif
         } else {
 #ifdef _WIN32
             const std::string name = "Local\\vivarium-" + internal::random_hex(12);
@@ -476,7 +568,11 @@ SharedMemoryManager::create_lease(std::int64_t byte_length, bool read_only,
 #else
             const std::string dir = resolve_posix_shm_dir(shm_dir_override_, instance_id_);
             const std::string path = dir + "/" + lease_id + ".shm";
-            const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+            int open_flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+            open_flags |= O_CLOEXEC;
+#endif
+            const int fd = ::open(path.c_str(), open_flags, 0600);
             if (fd < 0) {
                 throw RpcException(ErrorCode::SharedMemoryError,
                                    "POSIX 共有メモリファイル作成に失敗しました: " + path);

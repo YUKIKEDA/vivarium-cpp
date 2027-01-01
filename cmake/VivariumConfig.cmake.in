@@ -2,7 +2,9 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(Threads REQUIRED)
-find_dependency(nlohmann_json 3.11.0 REQUIRED)
+if(NOT @VIVARIUM_BUNDLED_JSON@)
+    find_dependency(nlohmann_json 3.11.0 REQUIRED)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/VivariumTargets.cmake")
 check_required_components(Vivarium)

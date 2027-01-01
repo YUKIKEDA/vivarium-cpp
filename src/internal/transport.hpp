@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
+
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -73,7 +75,7 @@ class IpcListener {
  * @param xdg_runtime_dir_override POSIX ソケット配置ルートオーバーライド。
  * @return 初期化済み @ref IpcListener 。
  */
-[[nodiscard]] std::unique_ptr<IpcListener>
+[[nodiscard]] VIVARIUM_API std::unique_ptr<IpcListener>
 create_ipc_listener(const std::string& package_name, const std::string& custom_endpoint,
                     const std::string& xdg_runtime_dir_override);
 
@@ -84,13 +86,13 @@ create_ipc_listener(const std::string& package_name, const std::string& custom_e
  * @param subdirs 配下に作成する相対セグメント一覧（`.` / `..` / `/` を拒否）。
  * @return 作成されたサブディレクトリ絶対パス。
  */
-[[nodiscard]] std::string ensure_private_subtree(const std::string& base_dir,
-                                                 const std::vector<std::string>& subdirs);
+[[nodiscard]] VIVARIUM_API std::string
+ensure_private_subtree(const std::string& base_dir, const std::vector<std::string>& subdirs);
 
 /**
  * @brief ファイルまたはディレクトリが symlink でないことを検証します（壊れた symlink も拒否）。
  * @param path 検査対象パス。
  */
-void reject_symlink(const std::string& path);
+VIVARIUM_API void reject_symlink(const std::string& path);
 
 } // namespace vivarium::internal

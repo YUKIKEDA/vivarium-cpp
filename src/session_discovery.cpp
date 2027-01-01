@@ -209,11 +209,11 @@ std::string write_session_file(const std::string& base_dir, const std::string& a
     const std::string dir = resolve_discovery_dir(base_dir, app_folder);
     const std::string file_name = sanitize_segment(instance_id) + ".json";
 #ifdef _WIN32
-    const std::string final_path = dir + "\\" + file_name;
+    std::string final_path = dir + "\\" + file_name;
     const std::string tmp_path = final_path + ".tmp-" + random_hex(4);
     const std::uint64_t pid = GetCurrentProcessId();
 #else
-    const std::string final_path = dir + "/" + file_name;
+    std::string final_path = dir + "/" + file_name;
     const std::string tmp_path = final_path + ".tmp-" + random_hex(4);
     const std::uint64_t pid = static_cast<std::uint64_t>(::getpid());
 #endif
@@ -238,7 +238,11 @@ std::string write_session_file(const std::string& base_dir, const std::string& a
     std::filesystem::rename(utf8_to_path(tmp_path), utf8_to_path(final_path));
 #else
     // POSIX では最初から 0600 で一時ファイルを作成し、トークン露出窓を排除する。
-    const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    open_flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(tmp_path.c_str(), open_flags, 0600);
     if (fd < 0) {
         return {};
     }

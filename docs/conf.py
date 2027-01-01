@@ -1,4 +1,5 @@
-# Sphinx configuration for vivarium-cpp documentation (Doxygen + Breathe + MyST + Furo).
+"""Sphinx ドキュメントビルド設定（Doxygen + Breathe + MyST + Furo）。"""
+
 from __future__ import annotations
 
 project = "vivarium-cpp"
@@ -23,6 +24,7 @@ myst_heading_anchors = 3
 breathe_projects = {"vivarium": "_doxygen/xml"}
 breathe_default_project = "vivarium"
 breathe_default_members = ("members", "undoc-members")
+cpp_id_attributes = ["VIVARIUM_API", "VIVARIUM_EXCEPTION_API"]
 
 templates_path = []
 exclude_patterns = ["_build", "_doxygen", "Thumbs.db", ".DS_Store"]

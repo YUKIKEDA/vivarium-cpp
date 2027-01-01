@@ -9,14 +9,16 @@ import gc
 import json
 import os
 import socket
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
-from vivarium_guest_runtime import _runtime, _shm
+from vivarium_guest_runtime import _errors, _runtime, _shm
 from vivarium_guest_runtime._errors import VivariumConnectionError
 
 
@@ -543,6 +545,105 @@ class GuestRuntimeUnitTests(unittest.TestCase):
                         any("never awaited" in str(w.message) for w in caught),
                         [str(w.message) for w in caught],
                     )
+            finally:
+                conn.close()
+        finally:
+            peer.close()
+
+    def test_shm_empty_alignment_bf16_and_dlpack_capsule(self) -> None:
+        """0 バイト empty・非整列 offset 拒否・bf16 NumPy 拒否と DLPack カプセルを検証する。"""
+        from vivarium_guest_runtime import _shm as shm_mod
+
+        empty_ref = shm_mod.BlobRef(
+            lease_id="l0",
+            map_kind="empty",
+            map_path="",
+            offset_bytes=0,
+            byte_length=0,
+            read_only=False,
+        )
+        shm_mod._validate_blob_ref(empty_ref)
+
+        misaligned = shm_mod.TensorRef(
+            blob=shm_mod.BlobRef(
+                lease_id="l1",
+                map_kind="file",
+                map_path="",
+                offset_bytes=2,
+                byte_length=8,
+                read_only=False,
+            ),
+            dtype="f32",
+            shape=[2],
+            byte_strides=[4],
+        )
+        with self.assertRaises(_errors.VivariumSharedMemoryError):
+            shm_mod._validate_tensor_ref(misaligned)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bf16.shm"
+            p.write_bytes(b"\x00" * 4)
+            bf_ref = shm_mod.TensorRef(
+                blob=shm_mod.BlobRef(
+                    lease_id="l-bf",
+                    map_kind="file",
+                    map_path=str(p),
+                    offset_bytes=0,
+                    byte_length=4,
+                    read_only=False,
+                ),
+                dtype="bf16",
+                shape=[2],
+                byte_strides=[2],
+            )
+            if sys.platform != "win32":
+                t = shm_mod.SharedTensor(bf_ref)
+                try:
+                    with self.assertRaises(_errors.VivariumSharedMemoryError):
+                        _ = t.__array_interface__
+                    with self.assertRaises(_errors.VivariumSharedMemoryError):
+                        _ = t.as_memoryview()
+                    cap = t.__dlpack__()
+                    del cap
+                finally:
+                    t.close()
+
+    def test_discover_sessions_ignores_corrupt_json_and_bool_id_ignored(self) -> None:
+        """壊れたセッション JSON で停止せず、JSON-RPC bool id を誤処理しないことを検証する。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sdir = _runtime._session_dir("TestApp", session_base_dir=base)
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "arr.json").write_text("[]", encoding="utf-8")
+            (sdir / "bad_pid.json").write_text(
+                json.dumps({"packageName": "pkg", "pid": "not-an-int"}),
+                encoding="utf-8",
+            )
+            (sdir / "bool_pid.json").write_text(
+                json.dumps({"packageName": "pkg", "pid": True, "processStartTime": False}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _runtime.discover_sessions("TestApp", "pkg", session_base_dir=base),
+                [],
+            )
+
+        def handler(msg: dict[str, Any], peer: _FakeRpcPeer) -> None:
+            """数値 1 の前に bool True の id を送って誤照合されないか確認する。"""
+            if msg.get("method") == "echo.one":
+                peer.send({"jsonrpc": "2.0", "id": True, "result": "WRONG"})
+                peer.send({"jsonrpc": "2.0", "id": msg.get("id"), "result": "RIGHT"})
+
+        peer = _FakeRpcPeer(handler)
+        try:
+            conn = _runtime.RpcConnection(
+                "mem://bool-id",
+                "tok",
+                "test_pkg",
+                _transport=peer.client_transport,
+            )
+            try:
+                self.assertEqual(conn.invoke_query("echo.one", {}), "RIGHT")
             finally:
                 conn.close()
         finally:

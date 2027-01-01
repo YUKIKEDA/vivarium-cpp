@@ -30,16 +30,25 @@ find_package(Threads REQUIRED)
 find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
 
 include(CheckCXXSourceCompiles)
+include(CheckSymbolExists)
 check_cxx_source_compiles(
     "#include <stop_token>\nint main() { std::stop_source s; return s.stop_possible() ? 0 : 1; }"
     VIVARIUM_HAS_NATIVE_STOP_TOKEN
 )
+if(NOT WIN32)
+    set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+    check_symbol_exists(posix_spawn_file_actions_addchdir "spawn.h" VIVARIUM_HAS_SPAWN_CHDIR_STD)
+    check_symbol_exists(posix_spawn_file_actions_addchdir_np "spawn.h" VIVARIUM_HAS_SPAWN_CHDIR_NP)
+    unset(CMAKE_REQUIRED_DEFINITIONS)
+endif()
 
-# 既存環境の nlohmann_json を優先し、未導入環境のみ FetchContent で取得する。
+# 既存環境の nlohmann_json を優先し、未導入環境のみ FetchContent でプライベート同梱する。
 find_package(nlohmann_json 3.11.0 QUIET)
+set(VIVARIUM_BUNDLED_JSON FALSE)
 if(NOT nlohmann_json_FOUND)
+    set(VIVARIUM_BUNDLED_JSON TRUE)
     set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
-    set(JSON_Install ON CACHE BOOL "" FORCE)
+    set(JSON_Install OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         nlohmann_json
         URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
@@ -88,7 +97,7 @@ else()
     list(APPEND VIVARIUM_SOURCES src/transport_posix.cpp)
 endif()
 
-add_library(vivarium STATIC ${VIVARIUM_SOURCES} "${VIVARIUM_EMBEDDED_RUNTIME_HPP}")
+add_library(vivarium ${VIVARIUM_SOURCES} "${VIVARIUM_EMBEDDED_RUNTIME_HPP}")
 add_library(vivarium::vivarium ALIAS vivarium)
 add_dependencies(vivarium vivarium_embed_runtime)
 
@@ -96,16 +105,46 @@ target_include_directories(vivarium
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<$<BOOL:${VIVARIUM_BUNDLED_JSON}>:$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/vivarium/bundled>>
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${VIVARIUM_GENERATED_DIR}"
 )
 
-target_link_libraries(vivarium
+target_compile_definitions(vivarium
+    PRIVATE
+        VIVARIUM_EXPORTS
     PUBLIC
-        nlohmann_json::nlohmann_json
-        Threads::Threads
+        $<$<BOOL:${BUILD_SHARED_LIBS}>:VIVARIUM_SHARED_BUILD>
 )
+if(VIVARIUM_HAS_SPAWN_CHDIR_STD)
+    target_compile_definitions(vivarium PRIVATE VIVARIUM_HAS_SPAWN_CHDIR_STD)
+elseif(VIVARIUM_HAS_SPAWN_CHDIR_NP)
+    target_compile_definitions(vivarium PRIVATE VIVARIUM_HAS_SPAWN_CHDIR_NP)
+endif()
+if(BUILD_SHARED_LIBS AND NOT MSVC)
+    set_target_properties(vivarium PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+    )
+endif()
+if(WIN32)
+    set_target_properties(vivarium PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
+
+if(VIVARIUM_BUNDLED_JSON)
+    target_link_libraries(vivarium
+        PUBLIC
+            $<BUILD_INTERFACE:nlohmann_json::nlohmann_json>
+            Threads::Threads
+    )
+else()
+    target_link_libraries(vivarium
+        PUBLIC
+            nlohmann_json::nlohmann_json
+            Threads::Threads
+    )
+endif()
 
 if(WIN32)
     target_link_libraries(vivarium PUBLIC advapi32 bcrypt winhttp ws2_32)
@@ -149,6 +188,11 @@ install(TARGETS vivarium
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 install(DIRECTORY include/vivarium DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+if(VIVARIUM_BUNDLED_JSON)
+    # 共有プレフィックスの既存 nlohmann_json を上書きしないよう vivarium 配下へ隔離配置する。
+    install(DIRECTORY "${nlohmann_json_SOURCE_DIR}/include/nlohmann"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vivarium/bundled")
+endif()
 install(EXPORT VivariumTargets
     FILE VivariumTargets.cmake
     NAMESPACE vivarium::
@@ -174,20 +218,42 @@ if(VIVARIUM_BUILD_EXAMPLES)
     add_executable(vivarium_console_studio examples/console_studio/main.cpp)
     target_link_libraries(vivarium_console_studio PRIVATE vivarium::vivarium)
     vivarium_apply_warnings(vivarium_console_studio)
+    if(WIN32)
+        set_target_properties(vivarium_console_studio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    endif()
     add_custom_command(TARGET vivarium_console_studio POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/examples/console_studio/plugins"
                 "$<TARGET_FILE_DIR:vivarium_console_studio>/plugins"
     )
+    if(WIN32 AND BUILD_SHARED_LIBS)
+        add_custom_command(TARGET vivarium_console_studio POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:vivarium_console_studio>
+                    $<TARGET_FILE_DIR:vivarium_console_studio>
+            COMMAND_EXPAND_LISTS
+        )
+    endif()
 
     add_executable(vivarium_gui_pump_studio examples/gui_pump_studio/main.cpp)
     target_link_libraries(vivarium_gui_pump_studio PRIVATE vivarium::vivarium)
     vivarium_apply_warnings(vivarium_gui_pump_studio)
+    if(WIN32)
+        set_target_properties(vivarium_gui_pump_studio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    endif()
     add_custom_command(TARGET vivarium_gui_pump_studio POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/examples/gui_pump_studio/plugins"
                 "$<TARGET_FILE_DIR:vivarium_gui_pump_studio>/plugins"
     )
+    if(WIN32 AND BUILD_SHARED_LIBS)
+        add_custom_command(TARGET vivarium_gui_pump_studio POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:vivarium_gui_pump_studio>
+                    $<TARGET_FILE_DIR:vivarium_gui_pump_studio>
+            COMMAND_EXPAND_LISTS
+        )
+    endif()
 endif()
 
 if(VIVARIUM_BUILD_TESTS)
@@ -213,11 +279,23 @@ if(VIVARIUM_BUILD_TESTS)
     )
     target_include_directories(vivarium_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(vivarium_tests PRIVATE vivarium::vivarium GTest::gtest_main)
+    if(WIN32)
+        set_target_properties(vivarium_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    endif()
     target_compile_definitions(vivarium_tests PRIVATE
         VIVARIUM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         VIVARIUM_PYTHON_EXE="${Python3_EXECUTABLE}"
     )
     vivarium_apply_warnings(vivarium_tests)
+
+    if(WIN32 AND BUILD_SHARED_LIBS)
+        add_custom_command(TARGET vivarium_tests POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:vivarium_tests>
+                    $<TARGET_FILE_DIR:vivarium_tests>
+            COMMAND_EXPAND_LISTS
+        )
+    endif()
 
     include(GoogleTest)
     gtest_discover_tests(vivarium_tests DISCOVERY_TIMEOUT 30)

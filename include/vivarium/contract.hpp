@@ -7,6 +7,7 @@
 
 #include "vivarium/context.hpp"
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 #include "vivarium/schema.hpp"
 
 #include <concepts>
@@ -50,7 +51,7 @@ struct Doc {
 
 /**
  * @brief RPC メソッドが送出する型付きドメインエラー型を宣言するタグです。
- * @tparam TError @ref Serializable を満たすエラー型。
+ * @tparam TError `Serializable` を満たすエラー型。
  */
 template <Serializable TError> struct Throws {
     /// @brief 宣言エラー型エイリアス。
@@ -59,7 +60,7 @@ template <Serializable TError> struct Throws {
 
 /**
  * @brief RPC メソッドのワイヤー引数メタデータ（任意で省略可能既定値付き）です。
- * @tparam T 引数型（ @ref Serializable 必須）。
+ * @tparam T 引数型（ `Serializable` 必須）。
  */
 template <Serializable T = std::string> struct Arg {
     /// @brief 引数型エイリアス。
@@ -165,7 +166,7 @@ template <typename Head, typename... Tail> struct FilterWireArgs<std::tuple<Head
                                         std::declval<rest>()))>;
 };
 
-/** @brief ワイヤ引数型タプルの全要素が @ref Serializable を満たすか検証する。 */
+/** @brief ワイヤ引数型タプルの全要素が `Serializable` を満たすか検証する。 */
 template <typename Tuple> struct AllSerializable : std::false_type {};
 
 template <typename... Ts>
@@ -318,11 +319,11 @@ class Contract {
      * @param options 環境変数接頭辞・アプリフォルダ設定。
      * @throws VivariumException メタデータが不正な場合。
      */
-    explicit Contract(std::string package_name, ContractOptions options = {});
+    VIVARIUM_API explicit Contract(std::string package_name, ContractOptions options = {});
 
     /**
      * @brief 読み取り専用クエリ RPC メソッドを登録します。
-     * @tparam Fn 関数・ラムダ型（戻り値は `void` 以外かつ @ref Serializable ）。
+     * @tparam Fn 関数・ラムダ型（戻り値は `void` 以外かつ `Serializable` ）。
      * @tparam Opts @ref Arg / @ref Doc / @ref Throws の並び。
      * @param wire_name ワイヤ名（例: `"math.add"`）。
      * @param fn ハンドラ実装。
@@ -340,7 +341,7 @@ class Contract {
 
     /**
      * @brief 書き込み系コマンド RPC メソッドを登録します。
-     * @tparam Fn 関数・ラムダ型（戻り値は `void` または @ref Serializable ）。
+     * @tparam Fn 関数・ラムダ型（戻り値は `void` または `Serializable` ）。
      * @tparam Opts @ref Arg / @ref Doc / @ref Throws の並び。
      * @param wire_name ワイヤ名（例: `"note.add"`）。
      * @param fn ハンドラ実装。
@@ -355,7 +356,7 @@ class Contract {
 
     /**
      * @brief 型付きブロードキャストイベントを登録します。
-     * @tparam TPayload イベントペイロード型（ @ref Serializable 必須）。
+     * @tparam TPayload イベントペイロード型（ `Serializable` 必須）。
      * @param topic トピック名（例: `"note.added"`）。
      * @param summary 説明文。
      * @return メソッドチェーン用の自身参照。
@@ -394,7 +395,7 @@ class Contract {
      * @brief 契約全体の Python `__init__.py` ソース文字列を生成します。
      * @return 生成 Python ソース文字列（UTF-8 / LF）。
      */
-    [[nodiscard]] std::string emit_python_sdk_init() const;
+    [[nodiscard]] VIVARIUM_API std::string emit_python_sdk_init() const;
 
     /**
      * @brief 外部 PyPI 依存ゼロの Python 3.11+ ゲスト SDK
@@ -402,11 +403,11 @@ class Contract {
      * @param output_directory 出力先親ディレクトリ（`<output_directory>/<package_name>/`
      * が作成されます）。
      */
-    void export_python_sdk(const std::string& output_directory) const;
+    VIVARIUM_API void export_python_sdk(const std::string& output_directory) const;
 
   private:
-    void register_method_schema(MethodSchema ms, MethodDescriptor md);
-    void register_event_schema(EventSchema ev);
+    VIVARIUM_API void register_method_schema(MethodSchema ms, MethodDescriptor md);
+    VIVARIUM_API void register_event_schema(EventSchema ev);
 
     template <bool IsQuery, typename Fn, typename... Opts>
     Contract& add_method(std::string wire_name, Fn&& fn, Opts&&... opts) {

@@ -72,3 +72,5 @@
 - `ensure_python_bundle(options)` — 検証付きダウンロード・展開・Windows `._pth` ブリッジ設定を行います。
 - `extract_archive_safe(archive_path, destination_dir, max_extracted_bytes)` — パストラバーサル・symlink 脱出・サイズ上限検査付きで展開します。
 - `compute_file_sha256(file_path)` — 内蔵 FIPS 180-4 SHA-256 を小文字 64 文字 hex で計算します。
+- `VIVARIUM_API` — 共有ライブラリ（`BUILD_SHARED_LIBS=ON`）構築時にシンボル可視性を制御するマクロです。
+- `VIVARIUM_EXCEPTION_API` — POSIX 共有ライブラリ（`-fvisibility=hidden`）構築時に例外および多態クラスの RTTI / typeinfo を公開するマクロです。

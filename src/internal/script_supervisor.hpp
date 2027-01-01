@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "vivarium/export.hpp"
 #include "vivarium/host.hpp"
 
 #include <atomic>
@@ -33,12 +34,12 @@ class ActiveScript {
      * @param stop_token 任意のキャンセルトークン。
      * @return 起動済み @ref ActiveScript 。
      */
-    static std::shared_ptr<ActiveScript>
+    VIVARIUM_API static std::shared_ptr<ActiveScript>
     start(std::uint64_t script_id, const ScriptOptions& options, const std::string& env_prefix,
           const std::string& endpoint, const std::string& auth_token,
           std::stop_token stop_token = {});
 
-    ~ActiveScript();
+    VIVARIUM_API ~ActiveScript();
 
     /**
      * @brief 監視 ID を返します。
@@ -49,13 +50,13 @@ class ActiveScript {
     /**
      * @brief キャンセルとプロセスツリー強制終了を要求します（冪等）。
      */
-    void cancel() noexcept;
+    VIVARIUM_API void cancel() noexcept;
 
     /**
      * @brief プロセス終了と出力捕捉完了まで待機して結果を返します。
      * @return @ref ScriptResult 。
      */
-    ScriptResult wait();
+    VIVARIUM_API ScriptResult wait();
 
     /**
      * @brief 監視スレッドが終了し結果確定済みかどうかを返します。

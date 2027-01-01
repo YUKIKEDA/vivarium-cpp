@@ -280,3 +280,71 @@ print("DISCOVERY_AND_DEFAULTS_OK")
     EXPECT_EQ(res.exit_code, 0) << res.standard_output << "\n" << res.standard_error;
     EXPECT_NE(res.standard_output.find("DISCOVERY_AND_DEFAULTS_OK"), std::string::npos);
 }
+
+TEST(PythonE2ETest, ZeroByteShmAndPosixFdNoLeakAndInteractiveIdleTimeout) {
+    vivarium::Contract contract("e2e_shm_fd");
+    contract.query("noop.ok", []() { return 1; });
+
+    const auto sdk_dir = std::filesystem::temp_directory_path() / "viv_cpp_e2e_sdk_shm0";
+    std::filesystem::remove_all(sdk_dir);
+    contract.export_python_sdk(sdk_dir.string());
+
+    vivarium::HostOptions opts;
+    opts.allow_interactive_transactions = true;
+    opts.interactive_transaction_timeout = std::chrono::milliseconds(120);
+    vivarium::Host host(contract, opts);
+    host.start();
+
+    const auto script = write_temp_script("test_zero_shm_and_fd.py", R"(
+import os, stat, sys, time
+import e2e_shm_fd
+
+# POSIX では子プロセスへホストの Unix ドメイン待受ソケット FD が継承されないことを検査する。
+if sys.platform != "win32":
+    for entry in os.listdir("/proc/self/fd") if os.path.isdir("/proc/self/fd") else []:
+        fd = int(entry)
+        if fd <= 2:
+            continue
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            continue
+        assert not stat.S_ISSOCK(st.st_mode), f"leaked socket fd={fd}"
+
+with e2e_shm_fd.connect() as app:
+    b0 = app.alloc_blob(0)
+    assert len(b0.as_memoryview()) == 0
+    b0.close()
+    t0 = app.alloc_tensor([0, 4], "f32")
+    assert t0.ref.shape == [0, 4]
+    t0.close()
+
+    # 対話型 Tx のアイドルタイムアウト自動ロールバック検証
+    tx = app.transaction("IdleRollback", interactive=True)
+    tx.__enter__()
+    time.sleep(0.35)
+    try:
+        app.noop.ok()
+        raise AssertionError("expected idle timeout abort")
+    except e2e_shm_fd.VivariumTransactionError as ex:
+        assert ex.code == -32004, ex
+    finally:
+        try:
+            tx.__exit__(None, None, None)
+        except e2e_shm_fd.VivariumTransactionError:
+            pass
+
+print("ZERO_SHM_FD_IDLE_OK")
+)");
+
+    vivarium::ScriptOptions s_opts;
+    s_opts.script_path = script.string();
+    s_opts.sdk_directory = sdk_dir.string();
+    s_opts.timeout = std::chrono::seconds(20);
+    const auto res = host.run_script(s_opts);
+    host.stop();
+    std::filesystem::remove_all(sdk_dir);
+
+    EXPECT_EQ(res.exit_code, 0) << res.standard_output << "\n" << res.standard_error;
+    EXPECT_NE(res.standard_output.find("ZERO_SHM_FD_IDLE_OK"), std::string::npos);
+}

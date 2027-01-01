@@ -7,6 +7,7 @@
 
 #include "vivarium/context.hpp"
 #include "vivarium/contract.hpp"
+#include "vivarium/export.hpp"
 #include "vivarium/host_options.hpp"
 #include "vivarium/shared_memory.hpp"
 
@@ -89,60 +90,60 @@ class Host {
      * @param options ホスト動作設定。
      * @param transaction_handler 任意のトランザクションコールバック実装。
      */
-    explicit Host(const Contract& contract, HostOptions options = {},
-                  TransactionHandler* transaction_handler = nullptr);
+    VIVARIUM_API explicit Host(const Contract& contract, HostOptions options = {},
+                               TransactionHandler* transaction_handler = nullptr);
 
     Host(const Host&) = delete;
     Host& operator=(const Host&) = delete;
 
     /// @brief ホストを安全に停止し全リソースを解放します。
-    ~Host();
+    VIVARIUM_API ~Host();
 
     /**
      * @brief IPC リスナー、受付ループ、任意のセッションディスカバリ JSON を開始します。
      * @throws VivariumException 既に起動済み／破棄済み、またはバインド失敗時。
      */
-    void start();
+    VIVARIUM_API void start();
 
     /**
      * @brief ホストを冪等に停止し、全セッション・スクリプト・一時ファイルを回収します。
      */
-    void stop();
+    VIVARIUM_API void stop();
 
     /**
      * @brief @ref start 後の Named Pipe / Unix Domain Socket エンドポイントを取得します。
      * @return エンドポイント文字列。
      */
-    [[nodiscard]] const std::string& endpoint() const noexcept;
+    [[nodiscard]] VIVARIUM_API const std::string& endpoint() const noexcept;
 
     /**
      * @brief 認証トークン文字列を取得します。
      * @return トークン文字列。
      */
-    [[nodiscard]] const std::string& auth_token() const noexcept;
+    [[nodiscard]] VIVARIUM_API const std::string& auth_token() const noexcept;
 
     /**
      * @brief ホスト固有インスタンス ID を取得します。
      * @return インスタンス ID 文字列。
      */
-    [[nodiscard]] const std::string& instance_id() const noexcept;
+    [[nodiscard]] VIVARIUM_API const std::string& instance_id() const noexcept;
 
     /**
      * @brief 書き出し済みセッションディスカバリ JSON パスを取得します。
      * @return ファイルパス（無効時は空）。
      */
-    [[nodiscard]] const std::string& session_file_path() const noexcept;
+    [[nodiscard]] VIVARIUM_API const std::string& session_file_path() const noexcept;
 
     /**
      * @brief 認証済み全セッションへ JSON イベント通知を非ブロッキング配信します。
      * @param topic イベントトピック名。
      * @param payload JSON ペイロード。
      */
-    void publish_event_json(std::string_view topic, const nlohmann::json& payload);
+    VIVARIUM_API void publish_event_json(std::string_view topic, const nlohmann::json& payload);
 
     /**
      * @brief 型付きイベントを全セッションへブロードキャストします。
-     * @tparam TPayload @ref Serializable を満たすペイロード型。
+     * @tparam TPayload `Serializable` を満たすペイロード型。
      * @param topic イベントトピック名。
      * @param payload ペイロードインスタンス。
      */
@@ -158,8 +159,9 @@ class Host {
      * @param owner_session_id 所有セッション ID（0 はホスト所有）。
      * @return ピン留め済み @ref SharedBlob 。
      */
-    [[nodiscard]] SharedBlob alloc_blob(std::int64_t byte_length, bool client_read_only = false,
-                                        std::uint64_t owner_session_id = 0);
+    [[nodiscard]] VIVARIUM_API SharedBlob alloc_blob(std::int64_t byte_length,
+                                                     bool client_read_only = false,
+                                                     std::uint64_t owner_session_id = 0);
 
     /**
      * @brief ホスト所有または指定セッション所有のテンソルを確保します。
@@ -181,7 +183,7 @@ class Host {
      * @param ref 入力記述子。
      * @return ピン留め済み @ref SharedBlob 。
      */
-    [[nodiscard]] SharedBlob pin_blob(const BlobRef& ref);
+    [[nodiscard]] VIVARIUM_API SharedBlob pin_blob(const BlobRef& ref);
 
     /**
      * @brief 既存 @ref TensorRef を検証・ピン留めします。
@@ -198,26 +200,26 @@ class Host {
      * @param lease_id 解放対象リース ID。
      * @return 解放した場合 `true`。
      */
-    bool release_lease(const std::string& lease_id);
+    VIVARIUM_API bool release_lease(const std::string& lease_id);
 
     /**
      * @brief 内部 @ref SharedMemoryManager への参照を取得します。
      * @return 共有メモリマネージャー参照。
      */
-    [[nodiscard]] SharedMemoryManager& shared_memory() noexcept;
+    [[nodiscard]] VIVARIUM_API SharedMemoryManager& shared_memory() noexcept;
 
     /**
      * @brief 監視付き Python スクリプトをバックグラウンド起動して ID を返します。
      * @param options スクリプト起動設定。
      * @return スクリプト監視 ID。
      */
-    std::uint64_t spawn_script(const ScriptOptions& options);
+    VIVARIUM_API std::uint64_t spawn_script(const ScriptOptions& options);
 
     /**
      * @brief 指定スクリプトと子孫プロセスツリーを強制終了します。
      * @param script_id 終了対象スクリプト ID。
      */
-    void kill_script(std::uint64_t script_id);
+    VIVARIUM_API void kill_script(std::uint64_t script_id);
 
     /**
      * @brief 監視付き Python スクリプトを実行し終了まで待機します。
@@ -225,7 +227,8 @@ class Host {
      * @param stop_token 任意の協調キャンセルトークン。
      * @return 実行結果 @ref ScriptResult 。
      */
-    ScriptResult run_script(const ScriptOptions& options, std::stop_token stop_token = {});
+    VIVARIUM_API ScriptResult run_script(const ScriptOptions& options,
+                                         std::stop_token stop_token = {});
 
     /**
      * @brief 監視付き Python スクリプトの出力行をコールバックへ流しながら実行完了を待ちます。
@@ -234,9 +237,9 @@ class Host {
      * @param stop_token 任意の協調キャンセルトークン。
      * @return 実行結果 @ref ScriptResult 。
      */
-    ScriptResult stream_script(const ScriptOptions& options,
-                               std::function<void(const ScriptOutputLine&)> on_line,
-                               std::stop_token stop_token = {});
+    VIVARIUM_API ScriptResult stream_script(const ScriptOptions& options,
+                                            std::function<void(const ScriptOutputLine&)> on_line,
+                                            std::stop_token stop_token = {});
 
   private:
     /// @brief Pimpl 実装構造体。

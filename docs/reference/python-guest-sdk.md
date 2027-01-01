@@ -18,14 +18,14 @@
 - `transaction(label: str, *, interactive: bool = False)` — コンテキストマネージャを返します（同期 `with` / 非同期 `async with`）。
   既定の `interactive=False` はバッチトランザクション、`interactive=True` はホストが Opt-in している場合のみ許可される実験的対話型トランザクションです。
 - `open_blob(ref: BlobRef) -> SharedBlob` / `open_tensor(ref: TensorRef) -> SharedTensor` — 共有メモリビューを開きます。
-- `alloc_blob(byte_length: int, *, read_only: bool = False) -> BlobRef` / `alloc_tensor(dtype: str, shape: list[int], *, read_only: bool = False) -> TensorRef` — セッション所有リースを確保します。
+- `alloc_blob(byte_length: int, *, read_only: bool = False) -> SharedBlob` / `alloc_tensor(shape: list[int] | tuple[int, ...], dtype: str = "f32", *, read_only: bool = False) -> SharedTensor` — セッション所有リースを確保し、開いたビューを返します。
 - `add_event_listener(callback: EventCallback) -> Callable[[], None]` — ブロードキャストイベント購読を登録し、解除関数を返します。
 - `close()` / `await aclose()` — 接続とバックグラウンド解放スレッドを停止します。
 
 ## SharedBlob / SharedTensor
 
-- `as_memoryview()` — 標準 `memoryview` を返します。
-- `__array_interface__` — NumPy の `np.asarray(view)` でゼロコピー参照されます。
+- `as_memoryview()` — 標準 `memoryview` を返します（`bf16` は標準書式が存在しないため `VivariumSharedMemoryError(-32005)` を送出します。`__dlpack__()` を使用してください）。
+- `__array_interface__` / `as_numpy()` — NumPy の `np.asarray(view)` でゼロコピー参照されます（`bf16` は標準 NumPy 非対応のため `VivariumSharedMemoryError(-32005)` を送出します。`__dlpack__()` を使用してください）。
 - `__dlpack__()` / `__dlpack_device__()` — PyTorch / JAX / CuPy の `from_dlpack(view)` でゼロコピー参照されます。
 - `flush()` — 書き込み内容を OS マッピングへフラッシュします。
 - `close()` — リースを解放します（外部ビュー生存時は `BufferError` を捕捉し専用スレッドへ遅延解放）。

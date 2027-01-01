@@ -6,6 +6,7 @@
 #pragma once
 
 #include "vivarium/errors.hpp"
+#include "vivarium/export.hpp"
 
 #include <cmath>
 #include <concepts>
@@ -62,7 +63,7 @@ struct Bytes {
  * @param bytes 入力バイト列。
  * @return 標準 Base64 文字列（パディング付き）。
  */
-[[nodiscard]] std::string base64_encode(const std::vector<std::uint8_t>& bytes);
+[[nodiscard]] VIVARIUM_API std::string base64_encode(const std::vector<std::uint8_t>& bytes);
 
 /**
  * @brief 厳密な Base64 デコードを行います（不正文字・パディング違反・空白混入を拒否）。
@@ -70,7 +71,7 @@ struct Bytes {
  * @return デコード済みバイト列。
  * @throws RpcException 不正な Base64 入力時（@ref ErrorCode::InvalidParams ）。
  */
-[[nodiscard]] std::vector<std::uint8_t> base64_decode_strict(std::string_view encoded);
+[[nodiscard]] VIVARIUM_API std::vector<std::uint8_t> base64_decode_strict(std::string_view encoded);
 
 /**
  * @brief ワイヤスキーマ IR 上の型種別一覧です。
@@ -274,21 +275,21 @@ struct SchemaIr {
      * @param schema 登録対象の列挙型スキーマ。
      * @throws VivariumException 識別子またはワイヤ名が重複している場合。
      */
-    void register_enum(EnumSchema schema);
+    VIVARIUM_API void register_enum(EnumSchema schema);
 
     /**
      * @brief 構造体定義を重複・空チェック付きで登録します。
      * @param schema 登録対象の構造体スキーマ。
      * @throws VivariumException 重複または不正な空構造体が検出された場合。
      */
-    void register_struct(StructSchema schema);
+    VIVARIUM_API void register_struct(StructSchema schema);
 
     /**
      * @brief 判別共用体定義を判別子衝突・重複検査付きで登録します。
      * @param schema 登録対象の判別共用体スキーマ。
      * @throws VivariumException タグ重複や判別子フィールド衝突がある場合。
      */
-    void register_union(UnionSchema schema);
+    VIVARIUM_API void register_union(UnionSchema schema);
 
     /**
      * @brief 既定値 JSON が型制約（有限浮動小数点など）を満たすか検証します。
@@ -297,20 +298,20 @@ struct SchemaIr {
      * @param owner エラー報告用のオーナー名。
      * @throws VivariumException 制約違反時。
      */
-    void validate_default_value(const TypeRef& type, const nlohmann::json& value,
-                                std::string_view owner) const;
+    VIVARIUM_API void validate_default_value(const TypeRef& type, const nlohmann::json& value,
+                                             std::string_view owner) const;
 
     /**
      * @brief 契約登録後にトップレベル識別子や名前空間の衝突を最終検証します。
      * @throws VivariumException 名前衝突や予約名違反が検出された場合。
      */
-    void validate_all() const;
+    VIVARIUM_API void validate_all() const;
 
     /**
      * @brief スキーマ全体を決定論的 JSON として出力します。
      * @return スキーマ JSON オブジェクト。
      */
-    [[nodiscard]] nlohmann::json to_json() const;
+    [[nodiscard]] VIVARIUM_API nlohmann::json to_json() const;
 
   private:
     /// @brief 型 ID の衝突を防ぐ既登録セット。
@@ -322,26 +323,26 @@ struct SchemaIr {
  * @param input 入力文字列。
  * @return `snake_case` 文字列。
  */
-[[nodiscard]] std::string to_snake_case(std::string_view input);
+[[nodiscard]] VIVARIUM_API std::string to_snake_case(std::string_view input);
 
 /**
  * @brief 文字列を `camelCase` へ変換します。
  * @param input 入力文字列。
  * @return `camelCase` 文字列。
  */
-[[nodiscard]] std::string to_camel_case(std::string_view input);
+[[nodiscard]] VIVARIUM_API std::string to_camel_case(std::string_view input);
 
 /**
  * @brief 文字列を `PascalCase` へ変換します。
  * @param input 入力文字列。
  * @return `PascalCase` 文字列。
  */
-[[nodiscard]] std::string to_pascal_case(std::string_view input);
+[[nodiscard]] VIVARIUM_API std::string to_pascal_case(std::string_view input);
 
 /**
  * @brief 型 `T` のスキーマ登録・JSON 往復ロジックを提供する拡張ポイントです。
  *
- * 未特殊化の型は @ref Serializable 制約を満たさずコンパイルエラーとなります。
+ * 未特殊化の型は `Serializable` 制約を満たさずコンパイルエラーとなります。
  * @tparam T 対象型。
  */
 template <typename T, typename Enable = void> struct SchemaTraits {
@@ -358,7 +359,7 @@ concept Serializable = SchemaTraits<std::remove_cvref_t<T>>::supported;
 
 /**
  * @brief `std::optional<T>` を除いた基底型に対して非 `null` の JSON 変換を検証します。
- * @tparam T @ref Serializable を満たす型。
+ * @tparam T `Serializable` を満たす型。
  * @param value 変換対象値。
  * @return シリアライズされた JSON 値。
  */
@@ -368,7 +369,7 @@ template <Serializable T> [[nodiscard]] nlohmann::json to_json_value(const T& va
 
 /**
  * @brief JSON 値から厳密型検証付きで C++ 値を復元します。
- * @tparam T @ref Serializable を満たす型。
+ * @tparam T `Serializable` を満たす型。
  * @param j 入力 JSON 値。
  * @param path エラー報告用の JSON パス文字列。
  * @return 復元された値。
@@ -381,7 +382,7 @@ template <Serializable T>
 
 /**
  * @brief 型 `T` の @ref TypeRef を @ref SchemaIr へ登録しつつ返します。
- * @tparam T @ref Serializable を満たす型。
+ * @tparam T `Serializable` を満たす型。
  * @param ir 登録先スキーマ IR。
  * @return 構築された型参照。
  */
@@ -518,7 +519,12 @@ template <typename FloatT, TypeKind Kind> struct FloatSchemaTraits {
             throw RpcException(ErrorCode::InvalidParams,
                                std::string(path) + ": 非有限の数値は受理できません。");
         }
-        return static_cast<FloatT>(d);
+        const auto out = static_cast<FloatT>(d);
+        if (!std::isfinite(out)) {
+            throw RpcException(ErrorCode::InvalidParams,
+                               std::string(path) + ": 浮動小数点型の範囲を超過しました。");
+        }
+        return out;
     }
 };
 
@@ -627,7 +633,7 @@ template <typename U> constexpr bool is_field_optional_v<std::optional<U>> = tru
 /**
  * @brief 構造体フィールド記述ヘルパーです。
  * @tparam StructT 所有構造体。
- * @tparam MemberT メンバー型（ @ref Serializable 必須）。
+ * @tparam MemberT メンバー型（ `Serializable` 必須）。
  */
 template <typename StructT, Serializable MemberT> struct FieldDescriptor {
     /// @brief C++ フィールド名。
@@ -739,12 +745,21 @@ make_field_default(std::string_view name, std::string_view wire_name, MemberT St
 
 /**
  * @brief 構造体フィールドを登録する補助マクロ（必須フィールド）。
+ * @param Type 構造体型。
+ * @param Member メンバー名。
+ * @param WireName JSON ワイヤキー名。
+ * @param Summary 説明文。
  */
 #define VIVARIUM_FIELD(Type, Member, WireName, Summary)                                            \
     ::vivarium::make_field(#Member, WireName, &Type::Member, Summary)
 
 /**
  * @brief 構造体フィールドを登録する補助マクロ（既定値付き）。
+ * @param Type 構造体型。
+ * @param Member メンバー名。
+ * @param WireName JSON ワイヤキー名。
+ * @param DefaultVal 既定値。
+ * @param Summary 説明文。
  */
 #define VIVARIUM_FIELD_DEFAULT(Type, Member, WireName, DefaultVal, Summary)                        \
     ::vivarium::make_field_default(#Member, WireName, &Type::Member, DefaultVal, Summary)
@@ -876,6 +891,8 @@ make_field_default(std::string_view name, std::string_view wire_name, MemberT St
 
 /**
  * @brief 判別共用体バリアント定義ヘルパー（ @ref VIVARIUM_REGISTER_UNION 内部用）。
+ * @param Tag 判別子タグ文字列。
+ * @param VariantType バリアント構造体型。
  */
 #define VIVARIUM_VARIANT(Tag, VariantType)                                                         \
     ::vivarium::UnionVariantDescriptor<VariantType> {                                              \
@@ -886,7 +903,7 @@ namespace vivarium {
 
 /**
  * @brief 判別共用体バリアントのタグと型を結ぶメタ記述子です。
- * @tparam T バリアント構造体（ @ref Serializable 必須）。
+ * @tparam T バリアント構造体（ `Serializable` 必須）。
  */
 template <Serializable T> struct UnionVariantDescriptor {
     /// @brief 判別子タグ文字列。
