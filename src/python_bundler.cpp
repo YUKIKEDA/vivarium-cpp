@@ -228,7 +228,8 @@ std::string probe_python_version(const std::string& candidate) {
     std::error_code ec;
     const auto fsize = std::filesystem::file_size(candidate, ec);
     const auto mtime = std::filesystem::last_write_time(candidate, ec).time_since_epoch().count();
-    const std::string key = candidate + "|" + std::to_string(fsize) + "|" + std::to_string(mtime);
+    const std::string key = candidate + "|" + std::to_string(fsize) + "|" +
+                            std::to_string(static_cast<long long>(mtime));
     {
         std::lock_guard lock(cache_mutex);
         if (auto it = cache.find(key); it != cache.end()) {
@@ -289,11 +290,12 @@ std::string find_executable_in_path(const std::string& name) {
 #else
     const char sep = ':';
 #endif
+    const std::string_view env_sv(env);
     std::size_t pos = 0;
-    while (pos <= env.size()) {
-        const std::size_t end = env.find(sep, pos);
+    while (pos <= env_sv.size()) {
+        const std::size_t end = env_sv.find(sep, pos);
         const std::string_view dir =
-            env.substr(pos, end == std::string_view::npos ? env.size() - pos : end - pos);
+            env_sv.substr(pos, end == std::string_view::npos ? env_sv.size() - pos : end - pos);
         if (!dir.empty()) {
             try {
                 const std::filesystem::path cand = utf8_to_path(dir) / utf8_to_path(name);

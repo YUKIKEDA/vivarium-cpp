@@ -251,6 +251,8 @@ decltype(auto) invoke_with_injection_impl(Fn& fn, RequestContext& ctx, const nlo
                                           std::index_sequence<FullIdx...>) {
     constexpr std::size_t kWireCount = std::tuple_size_v<WireArgsTuple>;
     std::size_t wire_cursor = 0;
+    (void)wire_cursor;
+    (void)wire_name;
     // 左から右へ確実に評価されるよう tuple を使用して引数を展開する。
     std::tuple<std::conditional_t<
         is_context_param_v<std::tuple_element_t<FullIdx, FullArgsTuple>>, RequestContext&,

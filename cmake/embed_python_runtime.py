@@ -1,4 +1,4 @@
-"""vivarium_guest_runtime の各 .py ファイルを C++23 埋め込み文字列ヘッダへ変換する。"""
+"""vivarium_guest_runtime の各 .py ファイルを C++23 埋め込みバイト配列ヘッダへ変換する。"""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ import pathlib
 import sys
 
 
-def _raw_delimiter(text: str) -> str:
-    """本文と衝突しない C++ raw string literal 区切り文字を選ぶ。"""
-    candidate = "VIVPY"
-    idx = 0
-    while f"){candidate}\"" in text:
-        idx += 1
-        candidate = f"VIVPY{idx}"
-    return candidate
+def _format_byte_array(data: bytes) -> str:
+    """ISO C++ の 65,536 バイト文字列リテラル上限を回避するため hex バイト配列へ整形する。"""
+    rows: list[str] = []
+    chunk_size = 16
+    for i in range(0, len(data), chunk_size):
+        chunk = data[i : i + chunk_size]
+        rows.append("    " + ", ".join(f"static_cast<char>(0x{b:02x}u)" for b in chunk) + ",")
+    return "\n".join(rows)
 
 
 def main() -> int:
@@ -40,8 +40,11 @@ def main() -> int:
     ]
     for symbol, filename in mapping:
         content = (src_dir / filename).read_text(encoding="utf-8").replace("\r\n", "\n")
-        delim = _raw_delimiter(content)
-        lines.append(f"inline constexpr std::string_view {symbol} = R\"{delim}({content}){delim}\";")
+        raw = content.encode("utf-8")
+        lines.append(f"inline constexpr char {symbol}Data[] = {{")
+        lines.append(_format_byte_array(raw))
+        lines.append("};")
+        lines.append(f"inline constexpr std::string_view {symbol}({symbol}Data, sizeof({symbol}Data));")
         lines.append("")
     lines.append("}  // namespace vivarium::internal::runtime_templates")
     lines.append("")
